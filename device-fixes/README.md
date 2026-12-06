@@ -6,7 +6,7 @@
 | 文件 | 设备原路径 | 大小 | 说明 |
 |---|---|---:|---|
 | `penterm/PenTerm-9.4.6.amr` | 上一版保活包 | 397,832 | manifest 版本 9.4.6，appid `8001999000000001` |
-| `penterm/PenTerm-9.4.7.amr` | `/userdisk/skip_re/amr/PenTerm.amr` | 400,049 | **当前保活包**：基于设备 Dec 4 最新 C 源码，新增旋转按钮与滑动滚动修复 |
+| `penterm/PenTerm-9.4.7.amr` | `/userdisk/skip_re/amr/PenTerm.amr` | 400,116 | **当前保活包**：基于设备 Dec 4 最新 C 源码，新增旋转按钮与滑动滚动修复 |
 | `penterm/libjsapi_term.so` | `/userdisk/debian/root/libjsapi_term.so` | 460,320 | chroot 内 experimentation 用的插件版本（与 .amr 内 338,224 字节版本不同） |
 | `browser/pen_file_chooser.c` | `/userdisk/pen_file_chooser.c` | 81,836 | 最终 shim 源码：图库/多选/相机预览/键盘穿透/captive portal/lite mode + 缩略图缓存键修复 |
 | `browser/libpenfilechooser.so` | `/userdisk/libpenfilechooser.so` | 76,616 | 由上面源码在 chroot 内重新编译出的最终 .so（2026-12-06） |
