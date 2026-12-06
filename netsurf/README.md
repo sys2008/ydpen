@@ -2,7 +2,7 @@
 
 NetSurf 是一个用 C 写的轻量浏览器（HTML5/CSS/JS），曾评估它作为 WPE WebKit 之外的备选方案。
 
-- 上游：[netsurf/netsurf](https://github.com/netsurf/netsurf) / https://www.netsurf-browser.org/
+- 上游：[netsurf/netsurf](https://github.com/netsurf-browser/netsurf) / https://www.netsurf-browser.org/
 - 许可：**GPL-2.0**（完整条款见上游源码树中的 COPYING）
 - 本机保留：`netsurf_3.10.orig.tar.gz`、编译好的 arm64 `.deb`、`split_deb.py`（拆 ar 包）、
   `inspect.py`（解析 ELF 动态段，看 RUNPATH/NEEDED）

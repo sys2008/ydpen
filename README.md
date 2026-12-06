@@ -74,7 +74,7 @@ Windows + Git Bash 下，传给 adb 的设备绝对路径会被 MSYS 转换破�
 
 - [gwjcfls/pen-term](https://github.com/gwjcfls/pen-term) —— PenTerm 上游，MIT
 - [wanfeng74/youdao-browser-pen](https://github.com/wanfeng74/youdao-browser-pen) —— WPE WebKit 浏览器
-- [netsurf/netsurf](https://github.com/netsurf/netsurf) —— NetSurf 浏览器（GPL-2.0）
+- [netsurf/netsurf](https://github.com/netsurf-browser/netsurf) —— NetSurf 浏览器（GPL-2.0）
 - [bellard/quickjs](https://github.com/bellard/quickjs) —— `.js.bin` 字节码格式基础（MIT）
 - [madler/zlib](https://github.com/madler/zlib) —— PNG 帧压缩（zlib 许可）
 - [nothings/stb](https://github.com/nothings/stb) —— 图像解码/编码单头文件库
