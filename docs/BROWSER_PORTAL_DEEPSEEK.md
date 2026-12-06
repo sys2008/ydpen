@@ -56,6 +56,10 @@ const DEFAULT_BROWSER_URL = 'https://chat.deepseek.com/';
   支持一次回传多张（实测 DeepSeek 的 `change` 事件收到 2 个文件）。
 - 拍照走“先预览后抓拍”：V4L2 `/dev/video30` 连续抓帧 → `<img>` 每 180ms 刷新 →
   点按钮才调 `pen_photo` 抓 1080×1920 照片。
+- **缩略图实时性**（2026-12-06 修复）：旧版把缩略图缓存成 `N.jpg`，只按图库索引命名；
+  新拍照后索引整体前移，浏览器虽然带了 `?t=<mtime>` 缓存参数，服务端仍返回旧的 `0.jpg`。
+  现在缓存键是 `mtime_路径哈希_索引.jpg`，服务端解析 `?t=` 并参与命名，同时在生成图库快照时
+  清理 24 小时前的旧缩略图。真机验证见 [`../device-fixes/README.md`](../device-fixes/README.md)。
 - 键盘桥看的是 `.../data/browser/keyboard/requests/` 是否有文件，
   不能用目录非空判断（`backend.json` 常驻）；`read` hook 命中 `/dev/input/event*`
   时替换成无害 SYN 事件，避免键盘应用和 WPE 抢触摸。

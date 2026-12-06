@@ -1066,17 +1066,28 @@ static void http_send_file(int fd, const char *path, const char *type)
     close(src);
 }
 
-static void http_ensure_thumb(int idx, char *out, size_t out_len)
+/* Thumbnail cache keys must include the source photo identity, not just the
+ * gallery index.  The gallery is sorted newest-first, so taking a new photo
+ * shifts every index; caching by index alone served the previous photo under
+ * the new index even though the browser cache-buster (?t=mtime) changed. */
+static unsigned long thumb_key_hash(const char *s)
+{
+    unsigned long h = 2166136261UL;
+    while (*s) {
+        h ^= (unsigned char)*s++;
+        h *= 16777619UL;
+    }
+    return h;
+}
+
+static void http_ensure_thumb(int idx, long stamp, char *out, size_t out_len)
 {
     struct stat st;
     char src[1024];
     char tmp[512];
     pid_t pid;
 
-    snprintf(out, out_len, "%s/%d.jpg", THUMB_DIR, idx);
-    if (stat(out, &st) == 0 && st.st_size > 0)
-        return;
-
+    out[0] = 0;
     pthread_mutex_lock(&gallery_lock);
     if (idx < 0 || idx >= gallery_count || !gallery_path[idx][0]) {
         pthread_mutex_unlock(&gallery_lock);
@@ -1084,6 +1095,13 @@ static void http_ensure_thumb(int idx, char *out, size_t out_len)
     }
     snprintf(src, sizeof(src), "%s", gallery_path[idx]);
     pthread_mutex_unlock(&gallery_lock);
+
+    /* stamp comes from ?t=<source mtime> in the JS URL; together with a hash
+       of the path and the index it uniquely identifies this snapshot slot. */
+    snprintf(out, out_len, "%s/%ld_%lu_%d.jpg", THUMB_DIR, stamp,
+             thumb_key_hash(src), idx);
+    if (stat(out, &st) == 0 && st.st_size > 0)
+        return;
 
     mkdir(THUMB_DIR, 0777);
     snprintf(tmp, sizeof(tmp), "%s.tmp.%d", out, (int)getpid());
@@ -1099,6 +1117,28 @@ static void http_ensure_thumb(int idx, char *out, size_t out_len)
         rename(tmp, out);
     else
         unlink(tmp);
+}
+
+/* Drop thumbnails that no longer belong to any recent gallery snapshot so
+   the cache directory cannot grow without bound. */
+static void prune_thumbs(void)
+{
+    DIR *d = opendir(THUMB_DIR);
+    struct dirent *de;
+    time_t now = time(NULL);
+
+    if (!d)
+        return;
+    while ((de = readdir(d)) != 0) {
+        char p[512];
+        struct stat st;
+        if (de->d_name[0] == '.')
+            continue;
+        snprintf(p, sizeof(p), "%s/%s", THUMB_DIR, de->d_name);
+        if (stat(p, &st) == 0 && now - st.st_mtime > 86400)
+            unlink(p);
+    }
+    closedir(d);
 }
 
 static void http_handle(int fd)
@@ -1131,8 +1171,12 @@ static void http_handle(int fd)
         http_send_file(fd, PREVIEW_FILE, "image/jpeg");
     } else if (strncmp(path, "/thumb/", 7) == 0) {
         char out[512];
+        const char *q = strchr(path, '?');
+        long stamp = 0;
         int idx = atoi(path + 7);
-        http_ensure_thumb(idx, out, sizeof(out));
+        if (q && q[1] == 't' && q[2] == '=')
+            stamp = strtol(q + 3, (char **)0, 10);
+        http_ensure_thumb(idx, stamp, out, sizeof(out));
         http_send_file(fd, out, "image/jpeg");
     } else if (strncmp(path, "/photo/", 7) == 0) {
         char p[1024] = "";
@@ -1783,6 +1827,7 @@ static void build_gallery_snapshot(void)
     int count = collect_photos();
     int i;
 
+    prune_thumbs();
     pthread_mutex_lock(&gallery_lock);
     gallery_count = 0;
     for (i = 0; i < count && i < MAX_GALLERY; i++) {

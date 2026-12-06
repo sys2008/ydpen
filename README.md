@@ -78,6 +78,96 @@ Windows + Git Bash 下，传给 adb 的设备绝对路径会被 MSYS 转换破�
 - [madler/zlib](https://github.com/madler/zlib) —— PNG 帧压缩（zlib 许可）
 - [nothings/stb](https://github.com/nothings/stb) —— 图像解码/编码单头文件库
 
+## 每次更新仓库 / Release 的标准操作（照做即可）
+
+本地仓库保留了完整历史（约 5 GB 二进制），GitHub 上只放干净的源码/文档快照，
+**两边 `main` 是无关历史**，所以不要在本地直接 `git push`。每次按下面五步来：
+
+### 1. 本地改完先提交
+
+```sh
+cd C:/Users/33972/ydpen
+git status --short
+git add -A
+git commit -m "简短说明本次改动"
+```
+
+### 2. 把文档/源码同步到 GitHub（干净快照）
+
+```sh
+R=C:/Users/33972/ydpen
+rm -rf "$R/.publish-staging"
+GIT_SSL_NO_VERIFY=true git -c http.sslVerify=false -c http.schannelCheckRevoke=false \
+  clone -q https://github.com/sys2008/ydpen.git "$R/.publish-staging"
+git -C "$R" archive HEAD | tar -x -C "$R/.publish-staging"
+cd "$R/.publish-staging"
+git add -A
+git -c core.autocrlf=false commit -m "sync from workspace"
+GIT_SSL_NO_VERIFY=true git -c http.sslVerify=false -c http.schannelCheckRevoke=false \
+  push -q origin main
+rm -rf "$R/.publish-staging"
+```
+
+`git archive HEAD` 只导出本地已跟踪文件，`.gitignore` 里的大二进制不会进仓库。
+
+### 3. 取回设备产物（需要更新附件时）
+
+```sh
+export MSYS_NO_PATHCONV=1
+S=ME81600009002960
+printf 'ydpen2026\n' | adb -s $S shell auth       # adb 断开时先认证
+adb -s $S pull /userdisk/skip_re/amr/PenTerm.amr device-fixes/penterm/PenTerm-9.4.6.amr
+adb -s $S pull /userdisk/pen_file_chooser.c device-fixes/browser/pen_file_chooser.c
+adb -s $S pull /userdisk/libpenfilechooser.so device-fixes/browser/libpenfilechooser.so
+```
+
+取整个 chroot **不要** `adb pull` 目录（断链 symlink/socket 会失败）；在设备上打成 tar 再拉，
+并用 `--exclude` 脱敏：
+
+```sh
+adb -s $S shell 'cd /userdisk && tar -cf /userdisk/debian-chroot-sanitized.tar \
+  --exclude="debian/root/.local/share/opencode" --exclude="debian/root/.bash_history" \
+  --exclude="debian/root/.config/opencode" --exclude="debian/root/.cache" \
+  --exclude="debian/root/.ssh" --exclude="debian/root/*.png" --exclude="debian/root/*.jpg" \
+  --exclude="debian/var/run/*" --exclude="debian/run/*" --exclude="debian/dev/*" \
+  --exclude="debian/proc/*" --exclude="debian/sys/*" debian'
+adb -s $S pull /userdisk/debian-chroot-sanitized.tar .chroot-staging/
+gzip -6 -c .chroot-staging/debian-chroot-sanitized.tar > .chroot-staging/debian-chroot-sanitized.tar.gz
+gzip -t .chroot-staging/debian-chroot-sanitized.tar.gz   # 必须输出 OK
+```
+
+### 4. 更新 Release 附件和说明
+
+```sh
+TAG=v2026.12.06-device-fixes
+gh release upload "$TAG" device-fixes/browser/libpenfilechooser.so --clobber
+gh release upload "$TAG" .chroot-staging/debian-chroot-sanitized.tar.gz --clobber
+gh release edit "$TAG" --notes-file release-notes.md
+gh api repos/sys2008/ydpen/releases/tags/"$TAG" --jq '[.assets[].name]'
+```
+
+`--clobber` 表示同名附件覆盖更新；不写就无法重复上传。
+
+### 5. 修设备端 shim 并验证（本次缩略图 bug 的做法）
+
+```sh
+# 改 browser-device/src/pen_file_chooser_portal.c，然后部署到设备并重新编译 .so
+cp browser-device/src/pen_file_chooser_portal.c device-fixes/browser/pen_file_chooser.c
+adb -s $S push device-fixes/browser/pen_file_chooser.c /userdisk/pen_file_chooser.c
+adb -s $S shell '/userdisk/build.sh'                       # chroot 内 gcc 编译并部署
+adb -s $S pull /userdisk/libpenfilechooser.so device-fixes/browser/libpenfilechooser.so
+
+# 重载浏览器并验证缩略图缓存键
+adb -s $S shell 'miniapp_cli start 8002482420830506'
+adb -s $S shell 'printf "click:input[type=file]" > /userdisk/pen-upload.probe'
+adb -s $S shell 'curl -s -o /dev/null -w "%{http_code}\n" \
+  "http://127.0.0.1:18765/thumb/0.jpg?t=1234567890"'       # 期望 200
+adb -s $S shell 'ls /userdisk/Pictures/.pen-thumbs | grep 1234567890'
+adb -s $S shell 'printf "click:.pen-choice-cancel" > /userdisk/pen-upload.probe'
+```
+
+更多细节和完整命令见 [`docs/FROM_SCRATCH.md`](docs/FROM_SCRATCH.md)。
+
 ## 许可与免责声明
 
 自己编写的代码采用 MIT 许可（见 [`pen-term/LICENSE`](pen-term/LICENSE) 中各子项目的声明）；

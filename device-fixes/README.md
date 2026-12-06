@@ -7,8 +7,8 @@
 |---|---|---:|---|
 | `penterm/PenTerm-9.4.6.amr` | `/userdisk/skip_re/amr/PenTerm.amr` | 397,832 | 当前保活包，manifest 版本 9.4.6，appid `8001999000000001` |
 | `penterm/libjsapi_term.so` | `/userdisk/debian/root/libjsapi_term.so` | 460,320 | chroot 内 experimentation 用的插件版本（与 .amr 内 338,224 字节版本不同） |
-| `browser/pen_file_chooser.c` | `/userdisk/pen_file_chooser.c` | 80,284 | 最终 shim 源码：图库/多选/相机预览/键盘穿透/captive portal/lite mode |
-| `browser/libpenfilechooser.so` | `/userdisk/libpenfilechooser.so` | 76,576 | 由上面源码在 chroot 内编译出的最终 .so |
+| `browser/pen_file_chooser.c` | `/userdisk/pen_file_chooser.c` | 81,836 | 最终 shim 源码：图库/多选/相机预览/键盘穿透/captive portal/lite mode + 缩略图缓存键修复 |
+| `browser/libpenfilechooser.so` | `/userdisk/libpenfilechooser.so` | 76,616 | 由上面源码在 chroot 内重新编译出的最终 .so（2026-12-06） |
 | `browser/run.sh` | 浏览器包 `a/assets/wpe-runtime/run.sh` | 34,957 | 设备当前版本（相对仓库副本去掉了 `PEN_UPLOAD_PROBE=1`） |
 | `browser/index.js` | 浏览器包 `a/index.js` | 12,733 | 默认页 `https://chat.deepseek.com/` |
 | `browser/build.sh` | `/userdisk/build.sh` | 884 | chroot 内编译并部署 shim |
@@ -19,14 +19,22 @@
 
 ```
 f67ba81dea8b98eecf35d93b54e37532  PenTerm-9.4.6.amr
-389fe589d3d6d4a144309548d61db8e0  pen_file_chooser.c
-233436f933e429eb0130769b9edb9f97  libpenfilechooser.so
+526089c989b907ecdd2f56fb89b65a42  pen_file_chooser.c（已修复缩略图缓存键）
+acdd2efa003703a6a9a946669131521e  libpenfilechooser.so（重新编译，76,616 字节）
 a96f267d9edee53d2efae67aa1f458a4  run.sh（设备版）
 ae1060a44a69419d5c60c1884bda0e72  index.js
 c7e2f7dc1ed083c7b7ec885a7d2010d3  build.sh
 aecc111ff2b78039d5ddd967a0b86a99  pen-netcheck.sh
 6b543bd911271ad1347d91d313590fab  apt.sh
 ```
+
+## 2026-12-06 缩略图实时性修复
+
+`pen_file_chooser.c` / `libpenfilechooser.so` 已更新为修复版：缩略图缓存键从
+“索引 `N.jpg`”改为“`mtime_路径哈希_索引.jpg`”，并在每次生成图库快照时清理 24 小时前的旧缩略图。
+新拍照后索引整体前移时不再命中旧的 `0.jpg`。真机验证：写入探针 `click:input[type=file]`
+打开浮层后请求 `/thumb/0.jpg?t=1234567890`，返回 200 且生成
+`1234567890_5129217223591926184_0.jpg`，旧缓存文件已被清理。
 
 ## 与仓库副本的关系
 
