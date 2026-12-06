@@ -13,7 +13,8 @@
 | [`tools/ota/`](tools/ota/README.md) | OTA 抓包 → 重放 → 固件补丁 → 假服务器的完整链路 | 脚本发布，抓包数据不发布 |
 | [`tools/firmware/`](tools/firmware/README.md) | 固件镜像扫描、RKAF 结构解析、补丁与校验脚本 | 发布 |
 | [`tools/device/`](tools/device/README.md) | Debian chroot 入口、热点与提权辅助脚本 | 发布 |
-| [`docs/`](docs/README.md) | Falcon 框架笔记、开发经验、第三方致谢 | 发布 |
+| [`docs/`](docs/README.md) | Falcon 框架笔记、开发经验、第三方致谢、opencode 记录摘要 | 发布 |
+| [`device-fixes/`](device-fixes/README.md) | 从词典笔取回的修复产物（PenTerm 9.4.6、浏览器 shim、chroot 脚本）及校验值 | 说明发布，二进制作为 Release 附件 |
 | [`amr/`](amr/README.md) | 第三方 miniapp 安装包与下载脚本 | 只发布脚本与说明，不发布 `.amr` |
 | [`netsurf/`](netsurf/README.md) | NetSurf 浏览器可行性调研资料 | 只发布说明与脚本，不发布上游源码树 |
 | [`img/`](img/README.md) | 本地留存的两份 2.2 GB 固件镜像 | 不发布 |
@@ -56,7 +57,11 @@ Windows + Git Bash 下，传给 adb 的设备绝对路径会被 MSYS 转换破�
   本地假服务器喂给设备。
 - **chroot 环境**：在只读 erofs 根分区上用 debootstrap 搭出 arm64 Debian，获得 apt 能力。
 
-详细过程见 [`docs/DEV_EXPERIENCE.md`](docs/DEV_EXPERIENCE.md)。
+详细过程见 [`docs/DEV_EXPERIENCE.md`](docs/DEV_EXPERIENCE.md)；其中两项重点修复单独整理为
+[`docs/PENTERM_OPENCODE_CLICK.md`](docs/PENTERM_OPENCODE_CLICK.md) 和
+[`docs/BROWSER_PORTAL_DEEPSEEK.md`](docs/BROWSER_PORTAL_DEEPSEEK.md)。
+设备实机验证过的安装包与 `.so` 以 Release 附件形式发布，取回清单见
+[`device-fixes/README.md`](device-fixes/README.md)。
 
 ## 参考的开源项目
 

@@ -21,6 +21,7 @@
 | stb（stb_image / stb_image_write） | https://github.com/nothings/stb | Public Domain / MIT | `browser-device/src` 中缩略图生成、JPEG 预览与图像统计；头文件由设备 chroot 提供，未随仓库分发 |
 | Pillow | https://github.com/python-pillow/Pillow | HPND | `pen-term/tools/mkfont.py`、`mkcjk.py`、`mkicon.py` 生成点阵与图标 |
 | debootstrap | https://salsa.debian.org/installer-team/debootstrap | GPL-2.0-or-later | 在 `/userdisk` 构建 bookworm arm64 chroot，见 `tools/device/` |
+| OpenCode | https://github.com/anomalyco/opencode · https://opencode.ai/ | MIT | 在 chroot 里通过官方安装脚本安装，在 PenTerm 的 PTY 里运行；本仓库不捆绑其 261 MB 可执行文件 |
 
 ## 二、字体资源
 

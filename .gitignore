@@ -25,6 +25,11 @@ pen-term/build/
 pen-term/dist/
 pen-term/tools/jsfmc
 
+# 从设备取回的二进制只作为 GitHub Release 附件，不进源码仓库
+device-fixes/**/*.amr
+device-fixes/**/*.so
+device-fixes/chroot/opencode
+
 # ---- 抓包结果、运行日志、临时证据 ----
 *.log
 evidence/*
