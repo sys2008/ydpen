@@ -119,6 +119,25 @@ static void vt_fix_wide(vt_t *v, int x, int y)
     }
 }
 
+/* 缩放/截断后，边界上的宽字符可能只剩一半（头或尾）。把它降级成单宽，
+ * 否则渲染时会在最后一列画出 2 列宽的位图 → 越过 RGB 缓冲区写坏堆。 */
+static void vt_sanitize_wide(vt_t *v, vt_cell_t *buf)
+{
+    if (!buf) return;
+    for (int y = 0; y < v->rows; y++) {
+        for (int x = 0; x < v->cols; x++) {
+            vt_cell_t *c = &buf[(size_t)y * v->cols + x];
+            if (c->wide == 1) {
+                if (x + 1 >= v->cols || buf[(size_t)y * v->cols + x + 1].wide != 2)
+                    c->wide = 0;
+            } else if (c->wide == 2) {
+                if (x == 0 || buf[(size_t)y * v->cols + x - 1].wide != 1)
+                    c->wide = 0;
+            }
+        }
+    }
+}
+
 /* CJK 点阵（16x16，二分查找） */
 static const unsigned char *vt_cjk_glyph(unsigned int cp)
 {
@@ -249,6 +268,8 @@ static void vt_resize(vt_t *v, int cols, int rows)
         memcpy(&nc[y * cols], &v->cells[y * oc], sizeof(vt_cell_t) * (size_t)mc);
     free(v->cells); free(v->alt); free(v->hist);
     v->cells = nc; v->alt = na; v->cols = cols; v->rows = rows;
+    vt_sanitize_wide(v, v->cells);
+    vt_sanitize_wide(v, v->alt);
     v->hist = (vt_cell_t *)malloc(sizeof(vt_cell_t) * (size_t)cols * (size_t)VT_HIST);
     if (v->hist) memset(v->hist, 0, sizeof(vt_cell_t) * (size_t)cols * (size_t)VT_HIST);
     v->hist_count = 0; v->view = 0;
@@ -585,13 +606,16 @@ static const unsigned char *vt_glyph(unsigned int cp)
     return box;
 }
 
-static void vt_blit_cell(unsigned char *buf, int stride, int px, int py,
+static void vt_blit_cell(unsigned char *buf, int stride, int bufw, int bufh, int px, int py,
                          unsigned int fg, unsigned int bg, unsigned char attr, unsigned int cp)
 {
     if (attr & 4) { unsigned int t = fg; fg = bg; bg = t; }   /* reverse */
     for (int y = 0; y < FONT_H; y++) {
-        unsigned char *row = buf + (size_t)(py + y) * (size_t)stride + (size_t)px * 3;
+        int yy = py + y;
+        if (yy < 0 || yy >= bufh) continue;
+        unsigned char *row = buf + (size_t)yy * (size_t)stride + (size_t)px * 3;
         for (int x = 0; x < FONT_W; x++) {
+            if (px + x >= bufw) break;
             row[x * 3 + 0] = (unsigned char)(bg >> 16);
             row[x * 3 + 1] = (unsigned char)(bg >> 8);
             row[x * 3 + 2] = (unsigned char)bg;
@@ -601,8 +625,11 @@ static void vt_blit_cell(unsigned char *buf, int stride, int px, int py,
     for (int y = 0; y < FONT_H; y++) {
         unsigned char bits = g[y];
         if (!bits) continue;
-        unsigned char *row = buf + (size_t)(py + y) * (size_t)stride + (size_t)px * 3;
+        int yy = py + y;
+        if (yy < 0 || yy >= bufh) continue;
+        unsigned char *row = buf + (size_t)yy * (size_t)stride + (size_t)px * 3;
         for (int x = 0; x < FONT_W; x++) {
+            if (px + x >= bufw) break;
             if (bits & (0x80 >> x)) {
                 row[x * 3 + 0] = (unsigned char)(fg >> 16);
                 row[x * 3 + 1] = (unsigned char)(fg >> 8);
@@ -611,17 +638,21 @@ static void vt_blit_cell(unsigned char *buf, int stride, int px, int py,
         }
     }
     if (attr & 2) {   /* underline */
-        unsigned char *row = buf + (size_t)(py + FONT_H - 2) * (size_t)stride + (size_t)px * 3;
-        for (int x = 0; x < FONT_W; x++) {
-            row[x * 3 + 0] = (unsigned char)(fg >> 16);
-            row[x * 3 + 1] = (unsigned char)(fg >> 8);
-            row[x * 3 + 2] = (unsigned char)fg;
+        int yy = py + FONT_H - 2;
+        if (yy >= 0 && yy < bufh) {
+            unsigned char *row = buf + (size_t)yy * (size_t)stride + (size_t)px * 3;
+            for (int x = 0; x < FONT_W; x++) {
+                if (px + x >= bufw) break;
+                row[x * 3 + 0] = (unsigned char)(fg >> 16);
+                row[x * 3 + 1] = (unsigned char)(fg >> 8);
+                row[x * 3 + 2] = (unsigned char)fg;
+            }
         }
     }
 }
 
 /* 宽字符渲染：把一个 16x16 汉字画进相邻两个 8x16 单元 */
-static void vt_blit_wide(unsigned char *buf, int stride, int px, int py,
+static void vt_blit_wide(unsigned char *buf, int stride, int bufw, int bufh, int px, int py,
                          unsigned int fg, unsigned int bg, unsigned char attr,
                          const unsigned char *bits)
 {
@@ -636,9 +667,12 @@ static void vt_blit_wide(unsigned char *buf, int stride, int px, int py,
         bits = box;
     }
     for (int y = 0; y < h; y++) {
-        unsigned char *row = buf + (size_t)(py + y) * (size_t)stride + (size_t)px * 3;
+        int yy = py + y;
+        if (yy < 0 || yy >= bufh) continue;
+        unsigned char *row = buf + (size_t)yy * (size_t)stride + (size_t)px * 3;
         unsigned char b0 = bits[y * 2], b1 = bits[y * 2 + 1];
         for (int x = 0; x < w; x++) {
+            if (px + x >= bufw) break;
             int on = (x < 8) ? (b0 & (0x80 >> x)) : (b1 & (0x80 >> (x - 8)));
             unsigned int col = on ? fg : bg;
             row[x * 3 + 0] = (unsigned char)(col >> 16);
@@ -647,11 +681,15 @@ static void vt_blit_wide(unsigned char *buf, int stride, int px, int py,
         }
     }
     if (attr & 2) {
-        unsigned char *row = buf + (size_t)(py + h - 2) * (size_t)stride + (size_t)px * 3;
-        for (int x = 0; x < w; x++) {
-            row[x * 3 + 0] = (unsigned char)(fg >> 16);
-            row[x * 3 + 1] = (unsigned char)(fg >> 8);
-            row[x * 3 + 2] = (unsigned char)fg;
+        int yy = py + h - 2;
+        if (yy >= 0 && yy < bufh) {
+            unsigned char *row = buf + (size_t)yy * (size_t)stride + (size_t)px * 3;
+            for (int x = 0; x < w; x++) {
+                if (px + x >= bufw) break;
+                row[x * 3 + 0] = (unsigned char)(fg >> 16);
+                row[x * 3 + 1] = (unsigned char)(fg >> 8);
+                row[x * 3 + 2] = (unsigned char)fg;
+            }
         }
     }
 }
@@ -681,9 +719,9 @@ static int vt_render(vt_t *v, const char *path)
             if (c->wide == 2) continue;                    /* 右半格由头格一起画 */
             if (c->cp == ' ' && c->bg == VT_DEF_BG && !(c->attr & 4)) continue;
             if (c->wide == 1) {
-                vt_blit_wide(buf, w * 3, x * FONT_W, y * FONT_H, c->fg, c->bg, c->attr, vt_cjk_glyph(c->cp));
+                vt_blit_wide(buf, w * 3, w, h, x * FONT_W, y * FONT_H, c->fg, c->bg, c->attr, vt_cjk_glyph(c->cp));
             } else {
-                vt_blit_cell(buf, w * 3, x * FONT_W, y * FONT_H, c->fg, c->bg, c->attr, c->cp);
+                vt_blit_cell(buf, w * 3, w, h, x * FONT_W, y * FONT_H, c->fg, c->bg, c->attr, c->cp);
             }
         }
     }
@@ -692,8 +730,8 @@ static int vt_render(vt_t *v, const char *path)
         int cxp = v->cx;
         vt_cell_t *c = &cells[v->cy * v->cols + cxp];
         if (c->wide == 2 && cxp > 0) { cxp--; c = &cells[v->cy * v->cols + cxp]; }
-        if (c->wide == 1) vt_blit_wide(buf, w * 3, cxp * FONT_W, v->cy * FONT_H, c->fg, c->fg, 0, vt_cjk_glyph(c->cp));
-        else vt_blit_cell(buf, w * 3, cxp * FONT_W, v->cy * FONT_H, c->fg, c->fg, 0, c->cp);
+        if (c->wide == 1) vt_blit_wide(buf, w * 3, w, h, cxp * FONT_W, v->cy * FONT_H, c->fg, c->fg, 0, vt_cjk_glyph(c->cp));
+        else vt_blit_cell(buf, w * 3, w, h, cxp * FONT_W, v->cy * FONT_H, c->fg, c->fg, 0, c->cp);
     }
     int rc = png_write_rgb(path, buf, w, h);
     free(buf);
@@ -714,7 +752,9 @@ static void vt_text(vt_t *v, char *out, size_t cap)
             else if (cp < 0x800) { out[n++] = (char)(0xC0 | (cp >> 6)); out[n++] = (char)(0x80 | (cp & 0x3F)); }
             else { out[n++] = (char)(0xE0 | (cp >> 12)); out[n++] = (char)(0x80 | ((cp >> 6) & 0x3F)); out[n++] = (char)(0x80 | (cp & 0x3F)); }
         }
+        if (n + 2 > cap) break;                    /* 给 '\n' 和结尾 0 留位置 */
         out[n++] = '\n';
     }
+    if (n >= cap) n = cap ? cap - 1 : 0;
     out[n] = 0;
 }

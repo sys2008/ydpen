@@ -5,7 +5,8 @@
 
 | 文件 | 设备原路径 | 大小 | 说明 |
 |---|---|---:|---|
-| `penterm/PenTerm-9.4.6.amr` | `/userdisk/skip_re/amr/PenTerm.amr` | 397,832 | 当前保活包，manifest 版本 9.4.6，appid `8001999000000001` |
+| `penterm/PenTerm-9.4.6.amr` | 上一版保活包 | 397,832 | manifest 版本 9.4.6，appid `8001999000000001` |
+| `penterm/PenTerm-9.4.7.amr` | `/userdisk/skip_re/amr/PenTerm.amr` | 400,049 | **当前保活包**：基于设备 Dec 4 最新 C 源码，新增旋转按钮与滑动滚动修复 |
 | `penterm/libjsapi_term.so` | `/userdisk/debian/root/libjsapi_term.so` | 460,320 | chroot 内 experimentation 用的插件版本（与 .amr 内 338,224 字节版本不同） |
 | `browser/pen_file_chooser.c` | `/userdisk/pen_file_chooser.c` | 81,836 | 最终 shim 源码：图库/多选/相机预览/键盘穿透/captive portal/lite mode + 缩略图缓存键修复 |
 | `browser/libpenfilechooser.so` | `/userdisk/libpenfilechooser.so` | 76,616 | 由上面源码在 chroot 内重新编译出的最终 .so（2026-12-06） |
@@ -19,6 +20,7 @@
 
 ```
 f67ba81dea8b98eecf35d93b54e37532  PenTerm-9.4.6.amr
+b40e53d32c8608332211e32af41dac87  PenTerm-9.4.7.amr（当前版本）
 526089c989b907ecdd2f56fb89b65a42  pen_file_chooser.c（已修复缩略图缓存键）
 acdd2efa003703a6a9a946669131521e  libpenfilechooser.so（重新编译，76,616 字节）
 a96f267d9edee53d2efae67aa1f458a4  run.sh（设备版）
@@ -27,6 +29,25 @@ c7e2f7dc1ed083c7b7ec885a7d2010d3  build.sh
 aecc111ff2b78039d5ddd967a0b86a99  pen-netcheck.sh
 6b543bd911271ad1347d91d313590fab  apt.sh
 ```
+
+## 2026-12-06 chroot 二次脱敏（最终版 539 MB）
+
+复查已发布的 `debian-chroot-sanitized.tar.gz` 时发现 `/root/.local/state/opencode/`
+下还有 `prompt-history.jsonl`（13 条提示词）、`model.json` 和 TUI 状态文件；
+进一步检查又发现 `/root/ydpen` 是 `apt.sh` 把宿主 `/` bind mount 进 chroot 的入口，
+打包时会跟着带上 2 GB+ 的 `/oem`，导致上一版膨胀到 2.5 GB。
+
+最终打包时追加排除：`.local/state/opencode`、`.config/opencode`、`.cache/opencode`、
+`root/ydpen`、`root/.cache`、`.bash_history`、`.ssh`、个人 png/jpg、socket/特殊文件。
+结果：14,427 个条目、原始 tar 1.2 GB、gzip 539 MB，`gzip -t` 通过。
+`/root` 现在只剩 opencode 可执行文件、tree-sitter 资源、编译工具与工作脚本。
+
+## 2026-12-06 PenTerm 9.4.7（基于设备最新源码）
+
+`term.c` / `term_vt.c` 来自设备 `/userdisk/debian/tmp/penterm-src-fixed/`（Dec 4），
+页面 JS 在 9.4.6 基础上加入旋转按钮（0/90/180/270）、旋转后的触摸坐标反算，
+以及 opencode 滑动滚动（滚轮事件串 + PgUp/PgDn 兜底）。详见
+[`../docs/PENTERM_OPENCODE_CLICK.md`](../docs/PENTERM_OPENCODE_CLICK.md) 第 6 节。
 
 ## 2026-12-06 缩略图实时性修复
 

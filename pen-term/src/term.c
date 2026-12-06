@@ -1145,3 +1145,24 @@ __attribute__((visibility("default"))) void custom_init_jsmodules(void)
 {
     registerCModuleLoader("term", term_loader);
 }
+
+/* 模块卸载（框架 dlclose 插件）时，先停掉所有会话/sshd 线程并释放 VT 缓冲。
+ * 否则 reader 线程会在 .so 被卸载后继续执行（use-after-unload），
+ * 或者把会话/缓冲留在堆里造成泄漏。 */
+static void term_shutdown(void)
+{
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    pthread_mutex_lock(&g_sess_lock);
+    for (int i = 0; i < MAX_SESSIONS; i++) {
+        session_t *s = &g_sess[i];
+        if (!s->used) continue;
+        if (s->pid > 0) kill(s->pid, SIGHUP);
+        free_session(s);
+    }
+    pthread_mutex_unlock(&g_sess_lock);
+    if (g_sshd_pid > 0) { kill(g_sshd_pid, SIGTERM); g_sshd_pid = 0; }
+}
+
+__attribute__((destructor)) static void term_fini(void) { term_shutdown(); }

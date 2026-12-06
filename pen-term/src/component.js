@@ -19,7 +19,12 @@ function isIdLike(s) {
 }
 
 var DIR = '/userdisk/term';
-var COLS = 120;           // 120×8px = 960px
+// 横屏（0/180）：120 列 × 8px = 960px 宽。
+// 竖屏内容（90/270）：24 列 × 8px = 192px 宽、60 行 × 16px = 960px 高，
+// 经 CSS 旋转 90° 后显示为 960×192，正好放进框架给的横屏视口。
+var COLS_WIDE = 120;
+var COLS_TALL = 24;
+var ROWS_TALL = 60;
 var CELL_W = 8;           // 点阵字体宽（插件 vtRender 用同样尺寸）
 var CELL_H = 16;          // 点阵字体高
 var TOP_BAR_H = 28;       // 顶栏高度：框架给的 pageY 含这段偏移
@@ -37,6 +42,7 @@ export default {
       hint: '',
       input: '',
       sid: 0,
+      rot: 0,               // 显示旋转：0 / 90 / 180 / 270
       rows: ROWS_PLAIN,
       showKeys: false,
       hist: [],              // 全部历史命令（落盘在 /userdisk/Favorite/PenTerm/history.json）
@@ -69,6 +75,50 @@ export default {
   },
 
   methods: {
+    // ---------- 显示旋转与触摸坐标换算 ----------
+    // 框架视口固定是 960×280 横屏；旋转 90/270 时把 192×960 的竖排 VT 位图
+    // 用 CSS rotate 90° 塞进同一个视口，显示区仍是 960×192。
+    isTall() { return this.rot === 90 || this.rot === 270; },
+    cols() { return this.isTall() ? COLS_TALL : COLS_WIDE; },
+    effRows() { return this.isTall() ? ROWS_TALL : this.rows; },
+    viewW() { return COLS_WIDE * CELL_W; },
+    viewH() { return this.isTall() ? COLS_TALL * CELL_W : this.effRows() * CELL_H; },
+    // 把页面坐标（已减顶栏）换算成终端位图坐标
+    mapPoint(p) {
+      if (!p) return null;
+      var W = this.viewW(), H = this.viewH();
+      if (this.rot === 180) return { x: W - p.x, y: H - p.y };
+      if (this.rot === 90) return { x: p.y, y: W - p.x };
+      if (this.rot === 270) return { x: H - p.y, y: p.x };
+      return { x: p.x, y: p.y };
+    },
+    toggleRotate() {
+      this.rot = (this.rot + 90) % 360;
+      if (this.sid) {
+        try {
+          term.vtResize(this.sid, this.cols(), this.effRows());
+          term.resize(this.sid, this.cols(), this.effRows());
+        } catch (e) { console.warn('[term-ui] 旋转后 resize 失败: ' + e); }
+      }
+      this.hint = '显示已旋转 ' + this.rot + '°';
+      this.tick(true);
+    },
+    // opencode 的会话列表一次滚轮事件往往只滚一行，连续滑动要发一串
+    wheelBurst(kind, cell, n) {
+      var self = this;
+      var pageKey = kind === 'wheelup' ? '\u001b[5~' : '\u001b[6~';
+      for (var k = 0; k < n; k++) {
+        (function (delay) {
+          setTimeout(function () { self.sendMouse(kind, cell); }, delay);
+        })(k * 18);
+      }
+      // OpenTUI / opencode 对 SGR 滚轮的支持并不一致，补一个 PgUp/PgDn
+      // 保证会话列表真的会移动；普通 shell 不会走这里（只在 alt 屏）。
+      setTimeout(function () {
+        try { term.write(self.sid, pageKey); } catch (e) {}
+      }, n * 18 + 25);
+    },
+
     // ---------- 生命周期（必须写在 methods 里，基类页面用 $root.onShow() 转发）----------
     onShow() {
       console.warn('[term-ui] onShow');
@@ -110,15 +160,16 @@ export default {
       var rows = this.showKeys ? ROWS_KEYS : ROWS_PLAIN;
       this.rows = rows;
       if (this.sid) {
-        try { term.vtResize(this.sid, COLS, rows); term.resize(this.sid, COLS, rows); } catch (e) {}
+        var c = this.cols(), r = this.effRows();
+        try { term.vtResize(this.sid, c, r); term.resize(this.sid, c, r); } catch (e) {}
       }
       this.tick(true);
     },
 
     attach(r, label) {
       this.sid = r.sid;
-      var vt = term.vtStart(this.sid, COLS, this.rows, DIR);
-      term.resize(this.sid, COLS, this.rows);
+      var vt = term.vtStart(this.sid, this.cols(), this.effRows(), DIR);
+      term.resize(this.sid, this.cols(), this.effRows());
       this.status = label + ' · pid ' + r.pid;
       this.hint = '';
       this.tick(true);
@@ -143,7 +194,7 @@ export default {
       var extra = this.sshKey ? '-i' + this.sshKey.trim() : '';
       var cmd = '/bin/ssh -tt -p ' + port + ' -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null' +
                 (extra ? ' ' + extra : '') + ' ' + user + '@' + host;
-      var r = term.spawn(cmd, { cols: COLS, rows: this.rows, autopassword: this.sshPass || null });
+      var r = term.spawn(cmd, { cols: this.cols(), rows: this.effRows(), autopassword: this.sshPass || null });
       if (r && r.ok) { this.showSsh = false; this.attach(r, 'SSH ' + user + '@' + host + ':' + port); }
       else this.status = 'SSH 启动失败: ' + JSON.stringify(r);
     },
@@ -247,10 +298,12 @@ export default {
 
     toCell(p) {
       if (!p) return null;
-      var col = Math.floor(p.x / CELL_W) + 1;
-      var row = Math.floor(p.y / CELL_H) + 1;
-      if (col < 1) col = 1; if (col > COLS) col = COLS;
-      if (row < 1) row = 1; if (row > this.rows) row = this.rows;
+      var q = this.mapPoint(p);
+      var col = Math.floor(q.x / CELL_W) + 1;
+      var row = Math.floor(q.y / CELL_H) + 1;
+      var maxCol = this.cols(), maxRow = this.effRows();
+      if (col < 1) col = 1; if (col > maxCol) col = maxCol;
+      if (row < 1) row = 1; if (row > maxRow) row = maxRow;
       return { col: col, row: row };
     },
 
@@ -320,14 +373,23 @@ export default {
       var alt = this.mouseMode();
       var cell = this.toCell(p);
       this.logTouch('touch', p, cell, alt, e);
+      // 旋转后手指方向 ≠ 终端方向，必须先把起止点换算到位图坐标再算位移
+      var a = this.mapPoint({ x: sx || 0, y: sy || 0 });
+      var b = this.mapPoint(p);
+      var tdy = (a && b) ? (b.y - a.y) : dy;
+      var tdx = (a && b) ? (b.x - a.x) : dx;
       this._ty = null; this._tdy = 0; this._tx = null; this._tdx = 0;
       this._sx = null; this._sy = null;
 
       if (alt) {
-        // opencode 会话列表：手指上滑=看更新的内容(滚轮下)，下滑=看更早的内容(滚轮上)
-        if (dy > 12) this.sendMouse('wheelup', cell);
-        else if (dy < -12) this.sendMouse('wheeldown', cell);
-        else if (Math.abs(dx) < 14 && Math.abs(dy) < 14) this.sendMouse('left', cell);
+        // opencode 会话列表：终端里向下滑=看更新的内容(滚轮下)，向上滑=看更早(滚轮上)。
+        // 一次滑动发多轮滚轮，避免 TUI 只收到一格事件看起来“没滚动”。
+        if (Math.abs(tdy) > 12) {
+          var steps = Math.max(1, Math.min(8, Math.round(Math.abs(tdy) / 16)));
+          this.wheelBurst(tdy > 0 ? 'wheelup' : 'wheeldown', cell, steps);
+        } else if (Math.abs(tdx) < 14 && Math.abs(tdy) < 14) {
+          this.sendMouse('left', cell);
+        }
         return;
       }
 
@@ -705,6 +767,14 @@ export default {
       h('text', { staticStyle: { color: '#c9d1d9', fontSize: '14px', marginRight: '10px' }, on: { click: () => this.selfTest() } }, '自检'),
       h('text', {
         staticStyle: {
+          color: this.rot ? '#0b0f14' : '#c9d1d9', fontSize: '14px',
+          backgroundColor: this.rot ? '#d29922' : '#30363d',
+          paddingLeft: '8px', paddingRight: '8px', paddingTop: '2px', paddingBottom: '2px', borderRadius: '6px',
+        },
+        on: { click: () => this.toggleRotate() },
+      }, '旋' + this.rot),
+      h('text', {
+        staticStyle: {
           color: this.showKeys ? '#0b0f14' : '#c9d1d9', fontSize: '14px',
           backgroundColor: this.showKeys ? '#58a6ff' : '#30363d',
           paddingLeft: '8px', paddingRight: '8px', paddingTop: '2px', paddingBottom: '2px', borderRadius: '6px',
@@ -714,10 +784,21 @@ export default {
     ]);
 
     // ---- 终端画面（点一下调键盘、上下滑动翻页）----
-    var imgH = (this.rows * 16) + 'px';
+    var imgH = this.viewH() + 'px';
+    var innerW = (this.cols() * CELL_W) + 'px';
+    var innerH = (this.effRows() * CELL_H) + 'px';
+    var imgStyle = { width: innerW, height: innerH, position: 'absolute', left: '0px', top: '0px' };
+    if (this.rot === 180) {
+      imgStyle.transform = 'rotate(180deg)';
+    } else if (this.rot === 90 || this.rot === 270) {
+      // 把 192×960 的竖排位图居中后整体旋转，外接框仍是 960×192
+      imgStyle.left = ((this.viewW() - this.cols() * CELL_W) / 2) + 'px';
+      imgStyle.top = ((this.viewH() - this.effRows() * CELL_H) / 2) + 'px';
+      imgStyle.transform = 'rotate(' + this.rot + 'deg)';
+    }
     // 按需求：终端画面区**不再**呼出键盘（只能点下方输入框），这里只保留滑动翻看
     var screen = h('div', {
-      staticStyle: { width: '960px', height: imgH, backgroundColor: '#0b0f14', position: 'relative' },
+      staticStyle: { width: this.viewW() + 'px', height: imgH, backgroundColor: '#0b0f14', position: 'relative', overflow: 'hidden' },
       on: {
         swipe: this.onSwipe,
         touchstart: this.onTouchStart,
@@ -727,12 +808,12 @@ export default {
     }, [
       this.frame
         ? h('image', {
-            staticStyle: { width: '960px', height: imgH },
+            staticStyle: imgStyle,
             attrs: { src: 'file://' + this.frame, resize: 'stretch' },
             on: { load: () => this.imgLoaded(), error: () => this.imgLoaded() },
           })
         : h('div', {
-            staticStyle: { width: '960px', height: imgH, alignItems: 'center', justifyContent: 'center' },
+            staticStyle: imgStyle,
           }, [h('text', { staticStyle: { color: '#484f58', fontSize: '16px' } }, '点这里输入 / 终端未连接')]),
       this.hint
         ? h('text', {

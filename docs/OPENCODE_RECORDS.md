@@ -10,7 +10,8 @@
 |---|---|---|
 | 本机 opencode | `browser-device/opencode-pc/opencode.db`（约 46 MB） | 6 个会话、1408 条消息；与本项目相关的是 11-21 的 ADB/miniapp 会话和 11-28 的拍照上传会话 |
 | 本机文本转储 | `adb.txt`、`upload.txt`、`upload_digest.txt`、`upload_tail.txt` | 上述两个会话的可读摘录 |
-| 词典笔 opencode | `browser-device/opencode/opencode.db`、`device_opencode.db`（各约 27 MB） | 4 个会话、53 条消息，时间 11-26～11-28 |
+| 词典笔 opencode（11-28 备份） | `browser-device/opencode/opencode.db`、`device_opencode.db`（各约 27 MB） | 4 个会话、53 条消息，时间 11-26～11-28 |
+| 词典笔 opencode（12-06 最新） | `.chroot-staging/device-latest-opencode.db`（36 MB） | 5 个会话，新增 12-01～12-04 的 chroot/崩溃/旋转会话 |
 | 笔上文本转储 | `sessions.txt`（约 190 KB） | 逐条 user/assistant/tool 消息，包含工具输出 |
 
 ## 2. 时间线与关键结论
@@ -52,6 +53,24 @@
 
 这些记录直接对应 `browser-device/` 里的最终实现和
 [`BROWSER_PORTAL_DEEPSEEK.md`](BROWSER_PORTAL_DEEPSEEK.md) 中的行为约定。
+
+### 12-01～12-04：chroot bind mount、崩溃根因与旋转需求（设备最新会话）
+
+12-06 复查时笔上 `opencode.db` 已增加到 5 个会话（36 MB），新增
+`ses_dcffde2dcffeKDWAvJs2JTBwzy`，标题「apt.sh 挂载根目录到 chroot」，时间跨度 12-01～12-04。
+它的用户消息和助手结论直接解释了设备上几个“已知未解决”项：
+
+| 时间 | 用户/结论 |
+|---|---|
+| 12-01 | 修改 `apt.sh`，把宿主根目录 bind mount 到 chroot 的 `/root/ydpen`（所以 chroot 里该目录会看到 2 GB+ 的 `/oem`，发布快照必须排除） |
+| 12-02 | 修复“PenTerm 退出就重启”；助手定位到 WPE 启动器覆盖 GPU 模式 → mali probe 失败 → `rmmod` 留下悬空 notifier → suspend/相机停止时 panic，改 `gpu-runtime.sh` 读取顺序后解决 |
+| 12-03 | 关机问题已修复；退出重启仍在查，助手用 gdb/strace/core 抓取，发现 abort 在 `JS_FreeContext`/`JS_RunGC` 的 `free()` 里，怀疑堆破坏 |
+| 12-04 08:36 | **根因确认**：`pen-term/src/quickjs.h` 的 `JSRefCountHeader` 布局错误（引用计数头算到对象前 4 字节，系统 QuickJS 在偏移 0），每次 `JS_DupValue`/`JS_FreeValue` 都破坏前一个堆块；修正后 ASAN 干净 |
+| 12-04 10:30–10:57 | 连续 3 轮 Home 退出验证：miniapp 始终同一 PID、无新 core、相机/浏览器插件正常；随后按用户要求清除 5 个旧 core（726 MB → 4 KB） |
+| 12-04 11:03 | 用户提出“旋转按钮 90° + 滑动滚动 opencode”；助手确认页面 JS 只有 `.js.bin` 字节码，开始准备反编译/重编译，会话在此结束 |
+
+这解释了为什么 9.4.7 要以设备 `penterm-src-fixed`（Dec 4）为基础：C 插件已经包含
+QuickJS 修复和越界保护，页面 JS 则在 9.4.6 的源码上补旋转与滑动逻辑。
 
 ## 3. 后续记录去哪了
 

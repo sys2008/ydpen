@@ -56,10 +56,13 @@ opencode 的 TUI 启用了 SGR 鼠标协议（`?1000/?1002/?1006`），期望收
 - **缺字方框**：opencode 里的 `· • … ┃ ┹` 曾显示为 tofu。用临时调试插件把未知码点写到
   宿主 `/tmp/missing_glyphs.txt`，捕获后补进 `font8x16.h` 的 `g_font_special[]`，
   并同步更新 `tools/mkfont.py` 的 `SPECIALS`，防止重新生成时丢失。
-- **退出后自动重启**：`onDestroy` 后 Pin 被换掉，最后定位到 AppUpdater 的版本回调
-  （`[APP_UPD] ... oldversion(9.4.5)` → cbId 103 → `onLaunch`）。把 `app.js` 的
-  `App.meta.version` 从 8.3.0 改成与 manifest 一致的 9.4.6 后发布 9.4.6。
-  同时补了 `unsubscribeInput()` 与会话清理，避免重复订阅总线导致 miniapp 崩溃。
+- **退出后自动重启（已彻底解决）**：设备 12-03/12-04 的排查最终定位到
+  `pen-term/src/quickjs.h` 的 `JSRefCountHeader` 布局错误——插件把引用计数头算在对象指针
+  前 4 字节，而系统 QuickJS 把 refcount 放在偏移 0。每次 `JS_DupValue`/`JS_FreeValue`
+  都在悄悄破坏前一个堆块，最终在退出时 `JS_FreeContext`/`JS_RunGC` 的 `free()` 里触发
+  “heap corruption” abort，表现为 miniapp 重启。修正 `quickjs.h` 后连续 3 轮
+  “打开 PenTerm → Home 退出 → 再打开” 均保持同一 PID、无新 core。
+  另外 `App.meta.version` 与 manifest 不一致会触发 AppUpdater 回调，9.4.6 起已统一。
 - **编译注意事项**：`jsfmc` 需要 `LD_LIBRARY_PATH=/oem/YoudaoDictPen/output/libs:/usr/lib:/lib`；
   输出名必须是 `Component.js.bin`（写成 `Component.js.js.bin` 会导致“改了没生效”）；
   工具放在 `/userdisk/skip_re/tools/`，因为 `/tmp` 是 tmpfs。
@@ -67,19 +70,36 @@ opencode 的 TUI 启用了 SGR 鼠标协议（`?1000/?1002/?1006`），期望收
 ## 5. 构建与安装
 
 ```sh
-python tools/build_terminal.py --version 9.4.6 --install
-adb push dist/terminal-9.4.6.amr /userdisk/
+python tools/build_terminal.py --version 9.4.7 --install
+adb push dist/terminal-9.4.7.amr /userdisk/
 adb shell "miniapp_cli uninstall 8001999000000001"   # 必须卸载
-adb shell "miniapp_cli install /userdisk/terminal-9.4.6.amr"
+adb shell "miniapp_cli install /userdisk/terminal-9.4.7.amr"
 adb shell "miniapp_cli start 8001999000000001"
-cp dist/terminal-9.4.6.amr /userdisk/skip_re/amr/PenTerm.amr   # 同步保活包
+cp dist/terminal-9.4.7.amr /userdisk/skip_re/amr/PenTerm.amr   # 同步保活包
 ```
 
-设备上当前正在使用的包与仓库 `dist/terminal-9.4.6.amr` 的 MD5 完全一致
-（`f67ba81dea8b98eecf35d93b54e37532`），可从 [`../device-fixes/`](../device-fixes/README.md)
+当前设备使用 9.4.7，MD5 `b40e53d32c8608332211e32af41dac87`；9.4.6 的 MD5 是 `f67ba81dea8b98eecf35d93b54e37532`，可从 [`../device-fixes/`](../device-fixes/README.md)
 或本次 GitHub Release 直接下载。
 
-## 6. 仍待验证
+## 6. 9.4.7：旋转按钮与滑动滚动（2026-12-06）
+
+这一版**以词典笔上当前最新的源码为基础**：`term.c` / `term_vt.c` 直接取设备
+`/userdisk/debian/tmp/penterm-src-fixed/`（Dec 4 版，含宽字符边界裁剪、越界保护和
+`__attribute__((destructor))` 会话清理），页面 JS 在 9.4.6 的基础上修改。
+
+- **旋转按钮**：顶栏新增 `旋0`，点击循环 0° → 90° → 180° → 270°。
+  90/270 时把 24 列 × 60 行的 192×960 位图用 CSS `rotate` 塞进 960×192 视口；
+  切换时调用 `vtResize` + `resize` 同步 PTY 行列。真机截图确认按钮标签变化且内容旋转。
+- **旋转后触摸坐标**：`mapPoint()` 按角度把页面坐标反算到位图坐标，
+  `toCell()` 用换算后的坐标；滑动方向也用起止点的位图坐标差计算，不再按屏幕方向硬编码。
+- **滑动滚动 opencode**：原来一次滑动只发一个 SGR 滚轮事件，opencode/OpenTUI 经常无反应。
+  现在按位移发 1～8 个滚轮事件，并补发 PgUp/PgDn（`ESC[5~` / `ESC[6~`）作为兜底。
+  真机验证：在 opencode 会话里滑动前后截图 MD5 不同，内容确实滚动。
+- 构建：`python tools/build_terminal.py --version 9.4.7 --install` 的等价步骤
+  （设备上 `jsfmc` 编译 Component/app → `pack_amr.py` 打包），产物 `dist/terminal-9.4.7.amr`
+  MD5 `b40e53d32c8608332211e32af41dac87`，已安装并同步到 keeper 包。
+
+## 7. 仍待验证
 
 物理 Home 键长按退出后是否还会被 AppUpdater 拉起，需要真机复验；如果仍发生，
 应去处理 cbId 103 的回调，而不是继续改 PTY/键盘清理逻辑。

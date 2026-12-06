@@ -104,12 +104,12 @@ chmod 755 /userdisk/apt.sh
 ## 3. 安装 PenTerm（Release 现成包）
 
 ```sh
-adb -s $PEN_SERIAL push PenTerm-9.4.6.amr /userdisk/
+adb -s $PEN_SERIAL push PenTerm-9.4.7.amr /userdisk/
 adb -s $PEN_SERIAL shell 'miniapp_cli uninstall 8001999000000001'   # 必须卸载
-adb -s $PEN_SERIAL shell 'miniapp_cli install /userdisk/PenTerm-9.4.6.amr'
+adb -s $PEN_SERIAL shell 'miniapp_cli install /userdisk/PenTerm-9.4.7.amr'
 adb -s $PEN_SERIAL shell 'miniapp_cli start 8001999000000001'
 # 同步保活包，防止重启后被清理
-adb -s $PEN_SERIAL shell 'cp /userdisk/PenTerm-9.4.6.amr /userdisk/skip_re/amr/PenTerm.amr'
+adb -s $PEN_SERIAL shell 'cp /userdisk/PenTerm-9.4.7.amr /userdisk/skip_re/amr/PenTerm.amr'
 ```
 
 启动参数不要加 `--index`（CLI 会把它当页面名）。升级时必须先卸载：
@@ -121,7 +121,7 @@ adb -s $PEN_SERIAL shell 'cp /userdisk/PenTerm-9.4.6.amr /userdisk/skip_re/amr/P
 `libz.so.1`、设备上的 `jsfmc`（`/userdisk/skip_re/tools/jsfmc`）、Python + Pillow。
 
 ```sh
-python tools/build_terminal.py --version 9.4.6 --install
+python tools/build_terminal.py --version 9.4.7 --install
 ```
 
 注意仓库里的 `build_terminal.py` 仍引用原作者工作区的绝对路径
@@ -228,13 +228,23 @@ node fake-ota.js                # 80 返回伪造响应，14514 提供 patched.i
 
 ---
 
-## 9. 已知未解决 / 注意事项
+## 9. 已解决 / 仍未解决（2026-12-06 更新）
 
-- PenTerm 用物理 Home 键退出后，AppUpdater 的 cbId 103 回调可能重新拉起应用。
-- 长按电源键会触发两次 powerOff，属于系统流程，应用侧暂无拦截点。
-- WPE 无可用的全局键盘后端，"点软键盘按键 → 网页响应" 无法闭环验证。
-- 脱敏 chroot 快照不含 opencode 会话库，也没有 SSH 密钥与个人图片。
-- 所有固件镜像、第三方 `.amr` 和原始 opencode `.db` 都不在仓库/Release 中。
+| 问题 | 状态 | 解决方案 / 证据 |
+|---|---|---|
+| PenTerm 退出后 miniapp 重启 | **已解决** | `quickjs.h` 的 `JSRefCountHeader` 布局错误导致堆破坏；修正后连续 3 轮 Home 退出保持同一 PID、无新 core |
+| 长按电源键两次 powerOff | **已解决** | WPE 启动器覆盖 GPU 模式 → mali probe 失败/rmmod 留下悬空 notifier；修正 `gpu-runtime.sh` 的 GPU 模式读取后不再 panic |
+| 旋转按钮与旋转后触摸错位 | **已解决（9.4.7）** | 顶栏 `旋0/90/180/270`；24×60 竖排位图 CSS 旋转；`mapPoint()` 反算坐标 |
+| opencode 滑动不滚动 | **已解决（9.4.7）** | 滑动发 1～8 个 SGR 滚轮事件 + PgUp/PgDn 兜底；真机截图前后 MD5 不同 |
+| 文件管理器缩略图不刷新 | **已解决（12-06）** | 缓存键改为 `mtime_路径哈希_索引.jpg`，并清理 24h 前旧缩略图 |
+| 认证 Wi-Fi 每次重连都跳登录页 | **已解决** | `.pen_portal_done` 记住 24h；captive portal 自动跳转/返回 |
+| `.pen_lite_mode1` 导致 lite mode 不生效 | **待处理（配置）** | shim 检查 `.pen_lite_mode`；把文件改名即可，不需要改代码 |
+| WPE 无全局键盘后端 | **未解决** | 只能验证 request 生命周期，无法完成“点软键盘 → 网页响应”闭环 |
+| NetSurf 方案 | **未继续** | 与 DRM/竖屏环境不契合，维护成本高于 WPE；资料留在 `netsurf/` |
+
+脱敏 chroot 快照不含 opencode 会话库/提示词历史、SSH 密钥、个人图片、缓存和
+`root/ydpen`（宿主根文件系统的 bind mount）；所有固件镜像、第三方 `.amr` 和原始
+opencode `.db` 都不在仓库/Release 中。
 
 ## 10. 参考
 

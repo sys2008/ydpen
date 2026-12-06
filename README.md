@@ -14,7 +14,7 @@
 | [`tools/firmware/`](tools/firmware/README.md) | 固件镜像扫描、RKAF 结构解析、补丁与校验脚本 | 发布 |
 | [`tools/device/`](tools/device/README.md) | Debian chroot 入口、热点与提权辅助脚本 | 发布 |
 | [`docs/`](docs/README.md) | Falcon 框架笔记、开发经验、第三方致谢、opencode 记录摘要 | 发布 |
-| [`device-fixes/`](device-fixes/README.md) | 从词典笔取回的修复产物（PenTerm 9.4.6、浏览器 shim、chroot 脚本）及校验值 | 说明发布，二进制作为 Release 附件 |
+| [`device-fixes/`](device-fixes/README.md) | 从词典笔取回的修复产物（PenTerm 9.4.7、浏览器 shim、chroot 脚本）及校验值 | 说明发布，二进制作为 Release 附件 |
 | [`amr/`](amr/README.md) | 第三方 miniapp 安装包与下载脚本 | 只发布脚本与说明，不发布 `.amr` |
 | [`netsurf/`](netsurf/README.md) | NetSurf 浏览器可行性调研资料 | 只发布说明与脚本，不发布上游源码树 |
 | [`img/`](img/README.md) | 本地留存的两份 2.2 GB 固件镜像 | 不发布 |
@@ -53,7 +53,8 @@ Windows + Git Bash 下，传给 adb 的设备绝对路径会被 MSYS 转换破�
 ## 主要成果
 
 - **PenTerm**：在比例字体框架里用原生插件自绘 8×16 / 16×16 点阵，做到列对齐的真终端；
-  支持本地 PTY、SSH、一键 sshd、滚动回看、命令历史与常用命令。
+  支持本地 PTY、SSH、一键 sshd、滚动回看、命令历史与常用命令。9.4.7 新增
+  0/90/180/270 旋转按钮、旋转后的触摸坐标反算，以及 opencode 会话滑动滚动。
 - **浏览器文件/拍照桥**：通过 shim 接管 WebKit 的 file chooser，提供图库多选和相机预览，
   并解决竖屏方向、NV12 彩色、按钮溢出、键盘桥误判等问题。
 - **OTA 链路**：完整走通抓包 → 重放取真实响应 → 修改固件内密码哈希 → 重算整包/分片校验 →
@@ -116,7 +117,7 @@ rm -rf "$R/.publish-staging"
 export MSYS_NO_PATHCONV=1
 S=ME81600009002960
 printf 'ydpen2026\n' | adb -s $S shell auth       # adb 断开时先认证
-adb -s $S pull /userdisk/skip_re/amr/PenTerm.amr device-fixes/penterm/PenTerm-9.4.6.amr
+adb -s $S pull /userdisk/skip_re/amr/PenTerm.amr device-fixes/penterm/PenTerm-9.4.7.amr
 adb -s $S pull /userdisk/pen_file_chooser.c device-fixes/browser/pen_file_chooser.c
 adb -s $S pull /userdisk/libpenfilechooser.so device-fixes/browser/libpenfilechooser.so
 ```

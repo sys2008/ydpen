@@ -16,7 +16,7 @@ class App extends $falcon.App {
   onDestroy() { super.onDestroy(); tlog('onDestroy'); }
 }
 App.meta = {
-  name: '终端', version: '9.4.6', isSingleJsBundle: false,
+  name: '终端', version: '9.4.7', isSingleJsBundle: false,
   pages: { index: 'pages/index/index.vue', shell: 'pages/index/shell.vue' },
   options: { style: { lessPaths: ['styles'] } },
 };
