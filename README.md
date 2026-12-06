@@ -33,6 +33,9 @@
 
 ## 快速上手
 
+完整的从零复现步骤见 [`docs/FROM_SCRATCH.md`](docs/FROM_SCRATCH.md)，包含 chroot 快照恢复、
+源码重建 opencode / PenTerm / 浏览器 shim、captive portal、OTA 工具链和验收清单。
+
 ```sh
 # 1. ADB 认证（设备 shell 是 root，密码通过 MD5 校验）
 printf 'ydpen2026\n' | adb -s <设备序列号> shell sh /usr/bin/adbd_auth.sh

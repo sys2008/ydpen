@@ -1,5 +1,6 @@
 # 文档索引
 
+- [`FROM_SCRATCH.md`](FROM_SCRATCH.md) —— **从零运行手册**：ADB 认证、chroot 恢复/重建、opencode、PenTerm、浏览器、portal、OTA 的完整命令与验收清单。
 - [`DEV_EXPERIENCE.md`](DEV_EXPERIENCE.md) —— 开发经验：设备环境、ADB/Falcon 框架坑点、
   PTY 渲染、浏览器 shim、OTA 补丁、chroot 与调试方法论。
 - [`THIRD_PARTY.md`](THIRD_PARTY.md) —— 参考/引用的开源项目、字体与运行时依赖，含许可说明。

@@ -3,6 +3,8 @@
 # ---- 会话与本地工具状态（绝不发布） ----
 .workbuddy/
 .publish-staging/
+.chroot-staging/
+*.tar.gz
 
 # ---- 体积过大的固件/安装包/数据库（本地留存，不进仓库） ----
 img/*.img
