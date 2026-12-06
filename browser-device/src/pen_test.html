@@ -1,0 +1,53 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>PENCHOICE_TEST</title>
+<style>
+html,body{margin:0;padding:0;background:#fff;font-family:sans-serif;color:#111}
+#wrap{padding:24px}
+h1{font-size:24px;margin:0 0 18px}
+button{font-size:22px;padding:14px 26px;border-radius:12px;border:1px solid #ccc;background:#eee}
+#out{margin-top:18px;font-size:18px;color:#333;word-break:break-all}
+</style>
+</head>
+<body>
+<div id="wrap">
+<h1 id="h">file chooser test</h1>
+<button id="pick">选择图片</button>
+<input id="f" type="file" accept="image/*" style="display:none">
+<div id="out">waiting...</div>
+</div>
+<script>
+(function(){
+  var f=document.getElementById('f');
+  var out=document.getElementById('out');
+  function report(s){
+    out.textContent=s;
+    try{ window.webkit.messageHandlers.penchooser.postMessage('test:'+s); }catch(e){}
+    try{ document.title='PENRESULT:'+s; }catch(e){}
+  }
+  document.getElementById('pick').addEventListener('click',function(){ f.click(); });
+  f.addEventListener('change',function(){
+    var name=(f.files&&f.files[0])?f.files[0].name:'(none)';
+    report('chosen='+name);
+  });
+  setTimeout(function(){ report('opening chooser'); f.click(); }, 1200);
+  setTimeout(function(){
+    var o=document.getElementById('__pen_chooser');
+    if(!o){ report('overlay=missing'); return; }
+    var r=o.getBoundingClientRect();
+    var hit=document.elementFromPoint(Math.floor(innerWidth/2),Math.floor(innerHeight/2));
+    report('overlay='+Math.round(r.width)+'x'+Math.round(r.height)+' hit='+(hit?hit.tagName:'none')+' in='+(o.contains(hit)?'yes':'no'));
+    var b=document.querySelector('.pen-choice-camera');
+    if(b){ report('clicking camera'); b.click(); }
+    else report('camera button missing');
+  }, 3500);
+  setTimeout(function(){
+    if(out.textContent.indexOf('chosen=')<0) report('timeout last='+out.textContent);
+  }, 12000);
+})();
+</script>
+</body>
+</html>

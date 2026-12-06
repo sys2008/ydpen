@@ -1,0 +1,16 @@
+# 文档索引
+
+- [`DEV_EXPERIENCE.md`](DEV_EXPERIENCE.md) —— 开发经验：设备环境、ADB/Falcon 框架坑点、
+  PTY 渲染、浏览器 shim、OTA 补丁、chroot 与调试方法论。
+- [`THIRD_PARTY.md`](THIRD_PARTY.md) —— 参考/引用的开源项目、字体与运行时依赖，含许可说明。
+- 以下为 Falcon miniapp 框架公开资料的整理笔记（非原始官方文档，仅供本地开发查阅）：
+  - [`am.md`](am.md) —— 应用栈管理
+  - [`cli.md`](cli.md) —— `miniapp_cli` 指令
+  - [`life.md`](life.md) —— 应用/页面生命周期
+  - [`nav.md`](nav.md) —— 页面导航
+  - [`pages.md`](pages.md) —— 应用与页面管理
+  - [`pm.md`](pm.md) —— 应用包管理
+  - [`updater.md`](updater.md) —— 应用升级
+  - [`sidebar.md`](sidebar.md) —— 原文档站目录快照
+
+更细的 PenTerm 构建记录见 [`../pen-term/docs/`](../pen-term/docs/)。

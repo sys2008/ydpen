@@ -1,0 +1,877 @@
+--- C:/Users/33972/ydpen/browser-device/src/pen_file_chooser_chroot.c	2026-11-28 21:48:21.635725300 +0800
++++ C:/Users/33972/ydpen/browser-device/src/pen_file_chooser_bak8.c	2026-12-01 21:57:44.456738000 +0800
+@@ -9,10 +9,10 @@
+  *
+  * v2 behaviour: tapping the input shows a small in-page sheet:
+  *
+- *     [ 拍照 ]                 -> /userdisk/pen_photo captures a fresh
++ *     [ 闂備胶鎳撻崲鑼矓閸洖鐭?]                 -> /userdisk/pen_photo captures a fresh
+  *                                 1080x1920 JPEG into /userdisk/Pictures
+- *     [ 从相册上传照片 ]        -> same auto-pick as v1 (newest first)
+- *     [ 取消 ]
++ *     [ 濠电偛顕慨鏉懨瑰畡鎳婅寰勯幇顒傤槰闁诲繒鍋犻崑鎰版偡閹邦優褰掓嚃閳轰絿銉╂煕濞嗗繘鍙勯柟?]        -> same auto-pick as v1 (newest first)
++ *     [ 闂備礁鎲￠悷锕傛偋濡ゅ啰鐭?]
+  *
+  * The sheet is plain DOM injected with webkit_web_view_evaluate_javascript().
+  * It talks back through a WebKit script message handler, with document.title
+@@ -79,6 +79,26 @@
+ #define MAX_PHOTOS 256
+ #define MAX_GALLERY 96
+ 
++/* Photos taken for an upload are only a hand-off to the page. Keep them long
++   enough for the request to finish, then remove them so the album does not
++   fill up with PEN_*.jpg throw-aways. */
++#define PEN_PHOTO_TTL_DEFAULT 180
++#define PEN_PHOTO_SWEEP_AGE 600
++#define PEN_PENDING_MAX 32
++
++/* Captive-portal support: page loads that fail because the Wi-Fi network
++   wants a browser login trigger a connectivity probe; a portal URL is then
++   opened in the current view. */
++#define PEN_PORTAL_FILE "/userdisk/.pen_portal.url"
++#define PEN_NETCHECK_SCRIPT "/userdisk/pen-netcheck.sh"
++#define PEN_NETCHECK_OUT "/tmp/pen-netcheck.out"
++#define PEN_NETCHECK_MIN_INTERVAL 25
++#define PEN_PORTAL_ACTIVE_TTL 900
++
++/* Lightweight page profile: stops CSS animations/transitions and removes the
++   expensive backdrop blur. Remove /userdisk/.pen_lite_mode to disable. */
++#define PEN_LITE_FLAG "/userdisk/.pen_lite_mode"
++
+ /* G_SPAWN_DO_NOT_REAP_CHILD: we reap the child through g_child_watch_add(). */
+ #define SPAWN_FLAGS_DO_NOT_REAP 2
+ 
+@@ -128,6 +148,7 @@
+                                void *user_data);
+ static gboolean on_capture_timeout(void *data);
+ static void on_eval_done(void *source, GAsyncResult *res, void *data);
++static void eval_js(WebKitWebView *view, const char *script);
+ 
+ /* ------------------------------------------------------------------ */
+ /* Photo list (v1 behaviour)                                          */
+@@ -161,6 +182,28 @@
+ static int gallery_count = 0;
+ static pthread_mutex_t gallery_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
++/* Captured photos waiting to be removed once the page had time to read them. */
++static char pending_path[PEN_PENDING_MAX][512];
++static time_t pending_at[PEN_PENDING_MAX];
++static int pending_count = 0;
++static pthread_mutex_t pending_lock = PTHREAD_MUTEX_INITIALIZER;
++static int pending_thread_started = 0;
++
++/* Captive-portal redirect hand-off (written by the probe thread, consumed by
++   the main-loop timer, which is the only place allowed to touch the view). */
++static char portal_ready[1024];
++static int portal_ready_flag = 0;
++static pthread_mutex_t portal_lock = PTHREAD_MUTEX_INITIALIZER;
++static char portal_last_url[1024];
++static char portal_return_url[1024];
++static time_t portal_last_at = 0;
++static time_t portal_probe_at = 0;
++static int portal_probe_running = 0;
++static int portal_active = 0;
++static int portal_back_flag = 0;
++static int portal_online_hits = 0;
++static time_t portal_active_until = 0;
++
+ /* ------------------------------------------------------------------ */
+ /* Small helpers                                                      */
+ /* ------------------------------------------------------------------ */
+@@ -444,11 +487,403 @@
+     return out;
+ }
+ 
++/* ------------------------------------------------------------------ */
++/* Captured-photo lifetime                                            */
++/* ------------------------------------------------------------------ */
++
++static int pen_photo_ttl(void)
++{
++    const char *e = getenv("PEN_PHOTO_TTL");
++    int v = (e && *e) ? atoi(e) : 0;
++
++    if (v < 30)
++        v = PEN_PHOTO_TTL_DEFAULT;
++    return v;
++}
++
++static void pending_remove_at(int i)
++{
++    if (i < 0 || i >= pending_count)
++        return;
++    if (i + 1 < pending_count) {
++        memmove(pending_path[i], pending_path[i + 1],
++                (size_t)(pending_count - i - 1) * sizeof(pending_path[0]));
++        memmove(&pending_at[i], &pending_at[i + 1],
++                (size_t)(pending_count - i - 1) * sizeof(pending_at[0]));
++    }
++    pending_count--;
++}
++
++static void pending_add(const char *path)
++{
++    int i;
++
++    if (!path || !*path)
++        return;
++
++    pthread_mutex_lock(&pending_lock);
++    for (i = 0; i < pending_count; i++) {
++        if (!strcmp(pending_path[i], path)) {
++            pending_at[i] = time(NULL);
++            pthread_mutex_unlock(&pending_lock);
++            return;
++        }
++    }
++    if (pending_count >= PEN_PENDING_MAX) {
++        if (unlink(pending_path[0]) == 0)
++            log_msg("auto-delete (queue full): %s", pending_path[0]);
++        pending_remove_at(0);
++    }
++    snprintf(pending_path[pending_count], sizeof(pending_path[0]), "%s", path);
++    pending_at[pending_count] = time(NULL);
++    pending_count++;
++    pthread_mutex_unlock(&pending_lock);
++
++    log_msg("auto-delete queued in %ds: %s", pen_photo_ttl(), path);
++}
++
++static void *pending_thread(void *arg)
++{
++    (void)arg;
++
++    for (;;) {
++        int i = 0;
++        time_t now;
++
++        sleep(5);
++        now = time(NULL);
++
++        pthread_mutex_lock(&pending_lock);
++        while (i < pending_count) {
++            if (now - pending_at[i] >= pen_photo_ttl()) {
++                if (unlink(pending_path[i]) == 0)
++                    log_msg("auto-deleted captured photo: %s",
++                            pending_path[i]);
++                pending_remove_at(i);
++            } else {
++                i++;
++            }
++        }
++        pthread_mutex_unlock(&pending_lock);
++    }
++    return 0;
++}
++
++static void start_pending_thread(void)
++{
++    pthread_t tid;
++
++    if (pending_thread_started)
++        return;
++    pending_thread_started = 1;
++    if (pthread_create(&tid, 0, pending_thread, 0) == 0)
++        pthread_detach(tid);
++}
++
++/* Remove PEN_* leftovers from an earlier session (never IMG_* photos). */
++static void sweep_stale_captures(void)
++{
++    static const char *dirs[] = { PHOTO_DIR_1, PHOTO_DIR_2 };
++    time_t now = time(NULL);
++    int i;
++
++    for (i = 0; i < (int)(sizeof(dirs) / sizeof(dirs[0])); i++) {
++        DIR *dir = opendir(dirs[i]);
++        struct dirent *ent;
++
++        if (!dir)
++            continue;
++        while ((ent = readdir(dir)) != NULL) {
++            char path[1024];
++            struct stat st;
++
++            if (strncmp(ent->d_name, "PEN_", 4) != 0)
++                continue;
++            snprintf(path, sizeof(path), "%s/%s", dirs[i], ent->d_name);
++            if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
++                continue;
++            if (now - (time_t)st.st_mtime < PEN_PHOTO_SWEEP_AGE)
++                continue;
++            if (unlink(path) == 0)
++                log_msg("swept stale capture: %s", path);
++        }
++        closedir(dir);
++    }
++}
++
++/* Remove the old index-named thumbnail cache (0.jpg, 1.jpg, ...), which could
++   show the wrong photo after a capture shifted the list. */
++static void sweep_old_thumbs(void)
++{
++    DIR *dir = opendir(THUMB_DIR);
++    struct dirent *ent;
++    time_t now = time(NULL);
++    int removed = 0;
++
++    if (!dir)
++        return;
++    while ((ent = readdir(dir)) != NULL) {
++        const char *name = ent->d_name;
++        size_t len = strlen(name);
++        size_t i;
++        int numeric = 1;
++        char path[1024];
++        struct stat st;
++
++        if (len < 5 || strcmp(name + len - 4, ".jpg") != 0)
++            continue;
++        for (i = 0; i + 4 < len; i++) {
++            if (name[i] < '0' || name[i] > '9') {
++                numeric = 0;
++                break;
++            }
++        }
++        if (!numeric)
++            continue;
++        snprintf(path, sizeof(path), "%s/%s", THUMB_DIR, name);
++        if (stat(path, &st) != 0 || now - (time_t)st.st_mtime < 2 * 86400)
++            continue;
++        if (unlink(path) == 0)
++            removed++;
++    }
++    closedir(dir);
++    if (removed)
++        log_msg("removed %d legacy thumbnails", removed);
++}
++
++/* ------------------------------------------------------------------ */
++/* Captive portal                                                     */
++/* ------------------------------------------------------------------ */
++
++static void *portal_probe_thread(void *arg)
++{
++    (void)arg;
++    {
++        int rc = system("env -u LD_LIBRARY_PATH -u LD_PRELOAD -u LD_AUDIT "
++                        "/bin/sh " PEN_NETCHECK_SCRIPT " >" PEN_NETCHECK_OUT
++                        " 2>/dev/null");
++
++        if (rc == 0) {
++            int fd = open(PEN_NETCHECK_OUT, O_RDONLY);
++            char url[1024];
++            ssize_t n = 0;
++
++            if (fd >= 0) {
++                n = read(fd, url, sizeof(url) - 1);
++                close(fd);
++            }
++            if (n > 0) {
++                char *end;
++
++                url[n] = 0;
++                while (n > 0 && (url[n - 1] == '\n' || url[n - 1] == '\r' ||
++                                 url[n - 1] == ' '))
++                    url[--n] = 0;
++                end = strchr(url, '\n');
++                if (end)
++                    *end = 0;
++                if ((!strncmp(url, "http://", 7) ||
++                     !strncmp(url, "https://", 8)) &&
++                    strcmp(url, portal_last_url) != 0) {
++                    pthread_mutex_lock(&portal_lock);
++                    snprintf(portal_ready, sizeof(portal_ready), "%s", url);
++                    portal_ready_flag = 1;
++                    pthread_mutex_unlock(&portal_lock);
++                    log_msg("captive portal detected: %s", url);
++                } else if (url[0]) {
++                    log_msg("captive portal unchanged: %s", url);
++                }
++            }
++            portal_online_hits = 0;
++        } else if (portal_active) {
++            /* The login page is up and the network now answers normally. Two
++               clean probes in a row are required to leave the portal page. */
++            if (++portal_online_hits >= 2) {
++                portal_online_hits = 0;
++                pthread_mutex_lock(&portal_lock);
++                if (portal_return_url[0])
++                    portal_back_flag = 1;
++                pthread_mutex_unlock(&portal_lock);
++                if (portal_back_flag)
++                    log_msg("network is online again: %s", portal_return_url);
++            }
++        }
++    }
++    unlink(PEN_NETCHECK_OUT);
++    portal_probe_running = 0;
++    return 0;
++}
++
++static void start_portal_probe(void)
++{
++    pthread_t tid;
++    time_t now = time(NULL);
++
++    if (portal_probe_running)
++        return;
++    if (now - portal_probe_at < PEN_NETCHECK_MIN_INTERVAL)
++        return;
++    if (access(PEN_NETCHECK_SCRIPT, X_OK) != 0)
++        return;
++    portal_probe_at = now;
++    portal_probe_running = 1;
++    if (pthread_create(&tid, 0, portal_probe_thread, 0) == 0)
++        pthread_detach(tid);
++    else
++        portal_probe_running = 0;
++}
++
++static void portal_redirect(WebKitWebView *view, const char *url)
++{
++    char *q = js_quote(url);
++    char js[1400];
++
++    snprintf(js, sizeof(js), "try{location.replace(%s);}catch(e){}",
++             q ? q : "''");
++    free(q);
++    log_msg("opening page: %s", url);
++    eval_js(view, js);
++    snprintf(portal_last_url, sizeof(portal_last_url), "%s", url);
++}
++
++/* Called from the main loop only. */
++static void portal_pump(WebKitWebView *view)
++{
++    char url[1024];
++    int have = 0;
++
++    if (portal_ready_flag) {
++        pthread_mutex_lock(&portal_lock);
++        if (portal_ready_flag) {
++            snprintf(url, sizeof(url), "%s", portal_ready);
++            portal_ready_flag = 0;
++            have = 1;
++        }
++        pthread_mutex_unlock(&portal_lock);
++    }
++
++    if (have && view) {
++        if (strcmp(url, portal_last_url) != 0) {
++            portal_active = 1;
++            portal_active_until = time(NULL) + PEN_PORTAL_ACTIVE_TTL;
++            portal_online_hits = 0;
++            portal_redirect(view, url);
++        }
++    }
++
++    /* Logged in: go back to the page the user was trying to open. */
++    if (!have && portal_back_flag && view) {
++        char back[1024];
++
++        portal_back_flag = 0;
++        pthread_mutex_lock(&portal_lock);
++        snprintf(back, sizeof(back), "%s", portal_return_url);
++        portal_return_url[0] = 0;
++        pthread_mutex_unlock(&portal_lock);
++        portal_active = 0;
++        if (back[0]) {
++            log_msg("returning after portal login: %s", back);
++            portal_redirect(view, back);
++        }
++    }
++
++    /* A file dropped by hand (or by pen-portal-watch.sh) opens the page once. */
++    if (!have && view) {
++        struct stat st;
++        int fd;
++
++        if (stat(PEN_PORTAL_FILE, &st) != 0 || st.st_size <= 0)
++            return; /* an empty file is being written: retry next tick */
++
++        fd = open(PEN_PORTAL_FILE, O_RDONLY);
++        if (fd >= 0) {
++            ssize_t n = read(fd, url, sizeof(url) - 1);
++
++            close(fd);
++            if (n > 0)
++                url[n] = 0;
++            else
++                url[0] = 0;
++            if (!url[0])
++                return;
++            while (n > 0 && (url[n - 1] == '\n' || url[n - 1] == '\r' ||
++                             url[n - 1] == ' '))
++                url[--n] = 0;
++            unlink(PEN_PORTAL_FILE);
++            /* The drop file is root-owned; accept file:// as well so a local
++               diagnostic page can be opened by hand. */
++            if (!strncmp(url, "http://", 7) || !strncmp(url, "https://", 8) ||
++                !strncmp(url, "file://", 7)) {
++                if (strcmp(url, portal_last_url) != 0) {
++                    log_msg("drop file url: %s", url);
++                    portal_redirect(view, url);
++                } else {
++                    log_msg("drop file ignored (already open): %s", url);
++                }
++            } else {
++                log_msg("drop file ignored (bad url): %.80s", url);
++            }
++        }
++    }
++}
++
++/* A page load failed: maybe the Wi-Fi wants a browser login first. */
++static gboolean on_load_failed(WebKitWebView *view, int load_event,
++                               const char *failing_uri, void *error,
++                               void *data)
++{
++    (void)load_event;
++    (void)error;
++    (void)data;
++    log_msg("load failed: %s", failing_uri ? failing_uri : "(unknown)");
++    if (view) {
++        if (failing_uri &&
++            (!strncmp(failing_uri, "http://", 7) ||
++             !strncmp(failing_uri, "https://", 8)) &&
++            strcmp(failing_uri, portal_last_url) != 0) {
++            pthread_mutex_lock(&portal_lock);
++            snprintf(portal_return_url, sizeof(portal_return_url), "%s",
++                     failing_uri);
++            pthread_mutex_unlock(&portal_lock);
++        }
++        start_portal_probe();
++    }
++    return 0; /* keep the default error handling */
++}
++
++/* Lightweight page profile for slow CPU rendering (see PEN_LITE_FLAG). */
++static gboolean on_load_changed(WebKitWebView *view, int load_event,
++                                void *data)
++{
++    static const char lite_js[] =
++        "(function(){if(window.__penLite)return;window.__penLite=1;"
++        "var c='*,*::before,*::after{"
++        "backdrop-filter:none!important;-webkit-backdrop-filter:none!important;"
++        "animation-duration:.01ms!important;animation-delay:0s!important;"
++        "animation-iteration-count:1!important;"
++        "transition-duration:.01ms!important;transition-delay:0s!important;"
++        "scroll-behavior:auto!important}';"
++        "var s=document.createElement('style');s.id='__pen_lite';"
++        "s.textContent=c;"
++        "(document.head||document.documentElement).appendChild(s);"
++        "})();";
++
++    (void)data;
++    if (load_event != 3) /* WEBKIT_LOAD_FINISHED */
++        return 0;
++    if (access(PEN_LITE_FLAG, F_OK) != 0)
++        return 0;
++    if (view)
++        eval_js(view, lite_js);
++    return 0;
++}
++
+ /* Build the in-page chooser with the current gallery snapshot embedded. */
+ static char *build_chooser_js(void)
+ {
+     static const char head[] =
+         "(function(){"
++        "window.__penInj=(window.__penInj||0)+1;"
+         "var ID='__pen_chooser',BASE='" HTTP_BASE "';"
+         "var old=document.getElementById(ID);"
+         "if(old&&old.parentNode)old.parentNode.removeChild(old);"
+@@ -465,7 +900,8 @@
+         "background:#fff;border-radius:18px;padding:16px 16px 12px;"
+         "box-shadow:0 10px 34px rgba(0,0,0,0.4);color:#202124;';"
+         "root.appendChild(card);"
+-        "document.documentElement.appendChild(root);"
++        "(document.body||document.documentElement).appendChild(root);"
++        "window.__penOvl=root;"
+         "window.__penOrigTitle=document.title;"
+         "function mk(tag,css,text){"
+         "var e=document.createElement(tag);"
+@@ -502,7 +938,7 @@
+         "var h=mk('div','display:flex;align-items:center;"
+         "justify-content:space-between;margin:2px 0 14px 0;');"
+         "if(back){var b=mk('div','font-size:17px;color:#1a73e8;"
+-        "padding:6px 10px;touch-action:manipulation;','‹ 返回');"
++        "padding:6px 10px;touch-action:manipulation;','返回');"
+         "b.addEventListener('click',function(ev){"
+         "ev.preventDefault();ev.stopPropagation();send(back);},false);"
+         "h.appendChild(b);}"
+@@ -539,7 +975,7 @@
+         "if(e)e.src=BASE+'/preview.jpg?t='+Date.now();"
+         "},180);"
+         "im.id='__pen_preview';"
+-        "card.appendChild(btn('📷  拍照','capture',2,'pen-choice-capture'));"
++        "card.appendChild(btn('拍照','capture',2,'pen-choice-capture'));"
+         "card.appendChild(btn('返回','menu',0,'pen-choice-back'));"
+         "}else if(mode==='gallery'){"
+         "header('图库 / 文件管理','menu');"
+@@ -601,7 +1037,7 @@
+         "if(PEN_PHOTOS.length>lim){"
+         "card.appendChild(mk('div',"
+         "'font-size:12px;color:#5f6368;text-align:center;margin:0 0 8px 0;',"
+-        "'仅显示最近60张，共'+PEN_PHOTOS.length+'张'));"
++        "'仅显示最近60张，共 '+PEN_PHOTOS.length+' 张'));"
+         "}"
+         "if(MULTI){"
+         "var pb=mk('div','display:block;width:100%;box-sizing:border-box;"
+@@ -656,6 +1092,7 @@
+         "count:";
+ 
+     static const char tail[] =
++        "window.__penOk=1;"
+         "show('menu');"
+         "})();";
+ 
+@@ -689,12 +1126,25 @@
+ static void on_eval_done(void *source, GAsyncResult *res, void *data)
+ {
+     void *value;
++    char *text = 0;
++    void *errp = 0;
+ 
+     (void)data;
+     if (!real_eval_finish || !source || !res)
+         return;
+ 
+-    value = real_eval_finish((WebKitWebView *)source, res, 0);
++    value = ((void *(*)(WebKitWebView *, GAsyncResult *, void **))
++             real_eval_finish)((WebKitWebView *)source, res, &errp);
++    if (errp) {
++        /* GError { GQuark domain; gint code; gchar *message; } */
++        char *msg = *(char **)((char *)errp + 8);
++        log_msg("eval error: %s", msg ? msg : "?");
++    }
++    if (value && real_jsc_to_string)
++        text = real_jsc_to_string((JSCValue *)value);
++    log_msg("eval done: %s", text ? text : "(no value)");
++    if (text && real_free)
++        real_free(text);
+     if (value && real_object_unref)
+         real_object_unref(value);
+ }
+@@ -791,16 +1241,25 @@
+     close(src);
+ }
+ 
++static unsigned int thumb_key(const char *s)
++{
++    unsigned int h = 2166136261u;
++
++    while (s && *s) {
++        h ^= (unsigned char)*s++;
++        h *= 16777619u;
++    }
++    return h;
++}
++
+ static void http_ensure_thumb(int idx, char *out, size_t out_len)
+ {
+-    struct stat st;
++    struct stat st, source;
+     char src[1024];
+     char tmp[512];
+     pid_t pid;
+ 
+-    snprintf(out, out_len, "%s/%d.jpg", THUMB_DIR, idx);
+-    if (stat(out, &st) == 0 && st.st_size > 0)
+-        return;
++    snprintf(out, out_len, "%s/missing.jpg", THUMB_DIR);
+ 
+     pthread_mutex_lock(&gallery_lock);
+     if (idx < 0 || idx >= gallery_count || !gallery_path[idx][0]) {
+@@ -810,6 +1269,16 @@
+     snprintf(src, sizeof(src), "%s", gallery_path[idx]);
+     pthread_mutex_unlock(&gallery_lock);
+ 
++    /* Key the cache by source path instead of list index: a fresh capture
++       shifts every index, which used to serve a stale thumbnail. Also refresh
++       when the source is newer than the cached copy. */
++    snprintf(out, out_len, "%s/%08x.jpg", THUMB_DIR, thumb_key(src));
++
++    if (stat(out, &st) == 0 && st.st_size > 0 &&
++        stat(src, &source) == 0 && source.st_size > 0 &&
++        st.st_mtime >= source.st_mtime)
++        return;
++
+     mkdir(THUMB_DIR, 0777);
+     snprintf(tmp, sizeof(tmp), "%s.tmp.%d", out, (int)getpid());
+     pid = fork();
+@@ -854,6 +1323,8 @@
+ 
+     if (strncmp(path, "/preview.jpg", 12) == 0) {
+         http_send_file(fd, PREVIEW_FILE, "image/jpeg");
++    } else if (strncmp(path, "/test.html", 10) == 0) {
++        http_send_file(fd, "/userdisk/pen_test.html", "text/html; charset=utf-8");
+     } else if (strncmp(path, "/thumb/", 7) == 0) {
+         char out[512];
+         int idx = atoi(path + 7);
+@@ -978,6 +1449,18 @@
+     int fd;
+     ssize_t n;
+ 
++    if (view)
++        portal_pump(view);
++
++    /* While the login page is open, poll until the network is usable so we
++       can return to the original page. */
++    if (portal_active) {
++        if (time(NULL) > portal_active_until)
++            portal_active = 0;
++        else
++            start_portal_probe();
++    }
++
+     fd = open("/userdisk/pen-upload.probe", O_RDONLY);
+     if (fd >= 0) {
+         n = read(fd, cmd, sizeof(cmd) - 1);
+@@ -1077,6 +1560,9 @@
+             "var bs=[];var all=c?c.querySelectorAll('[role=button]'):[];"
+             "for(var i=0;i<all.length;i++)bs.push([all[i].textContent||'',R(all[i])]);"
+             "var out={w:innerWidth,h:innerHeight,rot:screen.orientation?screen.orientation.angle:-1,"
++            "inj:window.__penInj||0,ok:window.__penOk||0,"
++            "fn:!!window.__penChooser,ovl:!!window.__penOvl,"
++            "html:(document.documentElement?document.documentElement.outerHTML.length:-1),"
+             "card:R(card),img:R(im),nat:im?[im.naturalWidth,im.naturalHeight]:null,"
+             "buttons:bs,scroll:card?[card.scrollHeight,card.clientHeight]:null,"
+             "sel:window.__penSel?window.__penSel.length:-1,dpr:devicePixelRatio};"
+@@ -1085,8 +1571,31 @@
+         log_msg("probe geometry");
+         if (view && real_eval_js)
+             real_eval_js(view, script, -1, 0, 0, 0, on_eval_done, 0);
+-    } else if (!strncmp(cmd, "click:", 6)) {
+-        char script[512];
++    } else if (!strncmp(cmd, "ttltest", 7)) {
++        /* Diagnostic: queue a throw-away file with a 10s deadline so the
++           auto-delete thread can be checked without waiting the full TTL. */
++        char path[160];
++        int fd;
++
++        snprintf(path, sizeof(path), "%s/PEN_TTLTEST_%ld.jpg", PHOTO_DIR_1,
++                 (long)time(NULL));
++        fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
++        if (fd >= 0) {
++            if (write(fd, "x", 1) < 0) {
++                /* ignore */
++            }
++            close(fd);
++        }
++        start_pending_thread();
++        pending_add(path);
++        pthread_mutex_lock(&pending_lock);
++        if (pending_count > 0 &&
++            !strcmp(pending_path[pending_count - 1], path))
++            pending_at[pending_count - 1] =
++                time(NULL) - (pen_photo_ttl() - 10);
++        pthread_mutex_unlock(&pending_lock);
++        log_msg("ttl test queued (10s): %s", path);
++    } else if (!strncmp(cmd, "click:", 6)) {        char script[512];
+         char *sel = js_quote(cmd + 6);
+         log_msg("probe click %s", cmd + 6);
+         snprintf(script, sizeof(script),
+@@ -1213,65 +1722,7 @@
+         log_msg("spawn %s failed", PREVIEW_HELPER);
+         if (chooser.view)
+             eval_js(chooser.view,
+-                    "window.__penChooser&&window.__penChooser.show('error','无法启动相机预览')");
+-        return;
+-    }
+-    chooser.preview_pid = pid;
+-    log_msg("preview pid=%d", (int)pid);
+-}
+-
+-static void finish_cancel(void);
+-
+-static void finish_select(const char *path)
+-{
+-    WebKitFileChooserRequest *req = chooser.req;
+-    WebKitWebView *view = chooser.view;
+-    const char *files[2];
+-
+-    if (!req)
+-        return;
+-
+-    chooser.req = 0;
+-    chooser.view = 0;
+-    chooser.active = 0;
+-    stop_capture();
+-    stop_preview();
+-
+-    if (view)
+-        eval_js(view, JS_HIDE);
+-
+-    files[0] = path;
+-    files[1] = 0;
+-    if (real_select_files)
+-        real_select_files(req, files);
+-    else if (real_cancel_request)
+-        real_cancel_request(req);
+-    log_msg("selected: %s", path);
+-
+-    if (real_object_unref) {
+-        real_object_unref(req);
+-        if (view)
+-            real_object_unref(view);
+-    }
+-}
+-
+-static void finish_select_many(const char *csv)
+-{
+-    WebKitFileChooserRequest *req = chooser.req;
+-    WebKitWebView *view = chooser.view;
+-    const char *files[MAX_GALLERY + 1];
+-    int count = 0;
+-    const char *p = csv;
+-
+-    if (!req)
+-        return;
+-
+-    while (p && *p && count < MAX_GALLERY) {
+-        char *end = 0;
+-        long idx = strtol(p, &end, 10);
+-        if (end == p)
+-            break;
+-        if (idx >= 0 && idx < gallery_count && gallery_path[idx][0])
++                    "window.__penChooser&&window.__penChooser.show('error','相机启动失败，请重试')
+             files[count++] = gallery_path[idx];
+         if (*end != ',')
+             break;
+@@ -1410,86 +1861,11 @@
+         log_msg("spawn %s failed", PHOTO_HELPER);
+         chooser.busy = 0;
+         eval_js(chooser.view,
+-                "window.__penChooser&&window.__penChooser.show('error','无法启动相机')");
+-        return;
+-    }
+-
+-    chooser.pid = pid;
+-    log_msg("capture pid=%d", (int)pid);
+-
+-    if (real_child_watch_add)
+-        real_child_watch_add(pid, on_child_exit, 0);
+-    if (real_timeout_add)
+-        chooser.timeout_id = real_timeout_add(20000, on_capture_timeout, 0);
+-}
+-
+-static gboolean on_capture_timeout(void *data)
+-{
+-    (void)data;
+-    chooser.timeout_id = 0;
+-
+-    if (chooser.pid > 0) {
+-        log_msg("capture timeout, killing %d", (int)chooser.pid);
+-        kill(chooser.pid, SIGKILL);
+-        chooser.pid = 0;
+-    }
+-    chooser.busy = 0;
+-
+-    if (chooser.req && chooser.view)
++                "window.__penChooser&&window.__penChooser.show('error','相机启动失败，请重试')
+         eval_js(chooser.view,
+-                "window.__penChooser&&window.__penChooser.show('error','拍照超时')");
+-    return 0; /* G_SOURCE_REMOVE */
+-}
+-
+-static void on_child_exit(GPid pid, gint status, void *data)
+-{
+-    struct stat st;
+-
+-    (void)data;
+-
+-    if (chooser.timeout_id) {
+-        if (real_source_remove)
+-            real_source_remove(chooser.timeout_id);
+-        chooser.timeout_id = 0;
+-    }
+-
+-    if ((int)pid != (int)chooser.pid) {
+-        if (debug_enabled())
+-            log_msg("stale child %d ignored", (int)pid);
+-        return;
+-    }
+-    chooser.pid = 0;
+-    chooser.busy = 0;
+-
+-    if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+-        if (stat(chooser.path, &st) == 0 && st.st_size > 0) {
+-            log_msg("capture ok: %s (%ld bytes)", chooser.path,
+-                    (long)st.st_size);
+-            finish_select(chooser.path);
+-            return;
+-        }
+-        log_msg("capture wrote no file: %s", chooser.path);
+-    } else {
+-        log_msg("capture failed status=0x%x", (unsigned)status);
+-    }
+-
+-    if (chooser.req && chooser.view)
++                "window.__penChooser&&window.__penChooser.show('error','拍照超时，请重试')
+         eval_js(chooser.view,
+-                "window.__penChooser&&window.__penChooser.show('error','未能获取相机画面')");
+-}
+-
+-/* ------------------------------------------------------------------ */
+-/* Choice dispatch                                                    */
+-/* ------------------------------------------------------------------ */
+-
+-static void finish_with_gallery(void)
+-{
+-    char path[1024];
+-    int used = pick_photo(next_index, path, sizeof(path));
+-
+-    if (used < 0) {
+-        log_msg("gallery is empty");
+-        if (chooser.view)
++                "window.__penChooser&&window.__penChooser.show('error','拍照失败，请重试')
+             eval_js(chooser.view,
+                     "window.__penChooser&&window.__penChooser.show('empty')");
+         return;
+@@ -1623,7 +1999,7 @@
+         "for(var i=0;i<all.length&&out.cands.length<30;i++){var e=all[i];"
+         "var t=(e.innerText||'').trim();var a=e.getAttribute('aria-label')||'';"
+         "var ti=e.getAttribute('title')||'';if(t.length>24)t=t.slice(0,24);"
+-        "if(/上传|图片|照片|文件|附件|相册|拍照|upload|attach|photo|image|file/i.test(t+' '+a+' '+ti))"
++        "if(/濠电偞鍨堕幐鎼佹晝閿濆洦顫曠紒澶堝劦閺屾盯濡烽妷銉㈡寖婵犫拃鍕窡闂備胶绮幐鍡涘川椤撗勬瘓|闂備礁鎼崐绋棵洪敐鍛瀻妞わ絻鍨藉濠氬礋椤愩埄浠瑰┑鐐叉－閺嗗秹姊洪悜鈺傛珖妞ゎ厼鐗撳畷顒傚緤閹绢喗鐓欑€瑰嫭澹嗚倴闂佸憡鐟ラ挊锕梡load|attach|photo|image|file/i.test(t+' '+a+' '+ti))"
+         "out.cands.push({tag:e.tagName,txt:t,aria:a,title:ti,rect:R(e)});}"
+         "try{window.webkit.messageHandlers.penchooser.postMessage('probe:'+JSON.stringify(out));}catch(e){}"
+         "document.addEventListener('touchstart',function(ev){var t=ev.touches[0];if(t){"
+@@ -1753,10 +2129,23 @@
+                              (void *)on_run_file_chooser, 0, 0, 0);
+     real_signal_connect_data(view, "notify::title",
+                              (void *)on_title_changed, 0, 0, 0);
++    real_signal_connect_data(view, "load-failed",
++                             (void *)on_load_failed, 0, 0, 0);
++    real_signal_connect_data(view, "load-changed",
++                             (void *)on_load_changed, 0, 0, 0);
+     ensure_message_handler(view);
+     start_http_server();
+ 
+     {
++        static int swept = 0;
++        if (!swept) {
++            swept = 1;
++            sweep_stale_captures();
++            sweep_old_thumbs();
++        }
++    }
++
++    {
+         static int tick_scheduled = 0;
+         if (!tick_scheduled && real_object_ref && real_timeout_add) {
+             const char *tick = getenv("PEN_REPAINT_TICK");
+@@ -1829,8 +2218,11 @@
+     {
+         char *script = build_chooser_js();
+         if (script) {
++            log_msg("chooser js len=%d", (int)strlen(script));
+             eval_js(view, script);
+             free(script);
++        } else {
++            log_msg("chooser js build failed");
+         }
+     }
+     log_msg("chooser shown");

@@ -1,0 +1,40 @@
+# 本文件只影响本地 Git / 发布快照；被忽略的大文件仍然保留在工作区磁盘上。
+
+# ---- 会话与本地工具状态（绝不发布） ----
+.workbuddy/
+.publish-staging/
+
+# ---- 体积过大的固件/安装包/数据库（本地留存，不进仓库） ----
+img/*.img
+amr/*.amr
+amr/*.amr.part*
+browser-device/**/*.so
+browser-device/*.so
+browser-device/**/*.db
+browser-device/opencode/
+browser-device/opencode-pc/
+browser-device/applog.tar.gz
+browser-device/src/wpe-drm-minimal
+browser-device/src/dis.txt
+netsurf/*.deb
+netsurf/*.tar.gz
+netsurf/src/
+netsurf/netsurf-common_parts/
+netsurf/netsurf-fb_parts/
+pen-term/build/
+pen-term/dist/
+pen-term/tools/jsfmc
+
+# ---- 抓包结果、运行日志、临时证据 ----
+*.log
+evidence/*
+!evidence/README.md
+tools/ota/requests.log
+tools/ota/response.json
+tools/ota/fake-response.json
+browser-device/shots/
+
+# ---- 系统杂项 ----
+Thumbs.db
+.DS_Store
+desktop.ini
